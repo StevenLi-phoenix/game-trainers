@@ -6,23 +6,29 @@ ACE COMBAT 8 的离线单机强化 Mod：超远锁定、多目标齐射、长时
 
 *An offline, single-player-only UE4SS Lua mod for ACE COMBAT 8 that overpowers every player aircraft: 50 km all-aspect lock, 8-target salvos, near-zero reload. Not for multiplayer.*
 
-> **只能单机使用，联机前必须先卸载。** 这款游戏带 EasyAntiCheat，装着 Mod 正常启动有被拦截或封号的风险。作者自用的启动脚本会跳过 EasyAntiCheat，这部分没有公开，本仓库也不提供替代办法。所以这里主要是源码存档，不保证能直接玩。
+> **君子协议：只用于单人战役（Campaign）。请不要用来作弊、联机或打排行榜。**
 >
-> 这是个人项目的存档，不再维护。与 BANDAI NAMCO Entertainment 无关，也未经其认可。
+> 启动器不经过 EasyAntiCheat，直接运行游戏本体。它**不能完全断网**，玩之前建议把 Steam 转为离线。想联机，先用 `-Clean` 恢复原版，再从 Steam 正常启动。
+>
+> *For the single-player campaign only. Please do not use it to cheat, play online or climb leaderboards. It cannot fully cut network access.*
+>
+> 游戏更新后可能失效，不保证维护和支持。有问题请[开 issue](https://github.com/StevenLi-phoenix/game-trainers/issues)。与 BANDAI NAMCO Entertainment 无关，也未经其认可。
 
 ## 适用版本
 
-- Steam 版 ACE COMBAT 8，AppID 2288340，在 build 27524536 上实机使用过。其他版本没有测试。
+- Steam 版 ACE COMBAT 8，AppID 2288340，作者自用时在 build 27524536 上能正常启动并进入战役任务。其他版本没有测试，游戏更新后可能失效。
+- 启动器和 Mod 脚本就是作者自用的版本。本仓库整理后没有再实机启动过。
 - Windows，自带的 Windows PowerShell 5.1 即可。
 - [UE4SS v4.0.0](https://github.com/UE4SS-RE/RE-UE4SS/releases/tag/v4.0.0)，需要自己下载，本仓库不附带。
 
 ## 使用前：关闭联网上传
 
-游戏有在线对战、在线合作、Steam 成就和 Steam 云存档。
+游戏有在线对战、在线合作、Steam 成就和 Steam 云存档。**这个工具不会替你断网，请自己关：**
 
-- **联机**：不要进入任何在线模式。联机前先运行 `Install-AC8-OP.cmd -Clean` 卸载。
-- **Steam 云**：Steam 库 → 右键游戏 → 属性 → 通用，关掉云存档。
-- **成就和其他在线数据**：没有核实到游戏内的开关。可以用 Steam 菜单里的“转至离线”；重新上线后，离线期间的成就仍可能同步。
+1. **每次玩之前**：Steam 菜单 → 转至离线。要完全断网，玩的时候关掉网络。
+2. **Steam 云**：Steam 库 → 右键游戏 → 属性 → 通用，关掉云存档。
+3. **联机**：不要进入任何在线模式。Mod 检测到联机地图会还原原版数值，这只是保险。
+4. 离线期间得到的成就和 Steam 统计，Steam 重新上线后仍可能补传。
 
 ## 安装
 
@@ -48,14 +54,14 @@ ACE COMBAT 8 的离线单机强化 Mod：超远锁定、多目标齐射、长时
    | `GuiConsoleVisible` | `0` |
    | `MaxMemoryUsageDuringAssetLoading` | `80` |
 
-4. 退出游戏，双击 `Install-AC8-OP.cmd`。它会备份存档，再把 Mod 复制进游戏目录，不启动游戏。改过配置后重新运行一次即可更新。
-5. Mod 只在战役和自由任务里使用。
+4. 启动并登录 Steam（建议转至离线），双击 `Launch-AC8-OP.cmd`。它会备份存档、把 Mod 复制进游戏目录，然后启动游戏。
+5. 以后每次都用它启动。也可以在 Steam 启动选项里填 `"<本目录>\Launch-AC8-OP.cmd" --steam %command%`。
 
-安装器从 Steam 的库列表里找游戏。找不到时在命令行指定：`Install-AC8-OP.cmd -GamePath "游戏目录"`。只想检查环境、不写文件：`Install-AC8-OP.cmd -CheckOnly`。
+启动器从 Steam 的库列表里找游戏。找不到时在命令行指定：`Launch-AC8-OP.cmd -GamePath "游戏目录"`。只想检查环境、不写文件：`Launch-AC8-OP.cmd -CheckOnly`。
 
 ## 卸载
 
-1. 退出游戏，运行 `Install-AC8-OP.cmd -Clean`。它只删自己放进去的 `dwmapi.dll` 和 `ue4ss` 目录，靠比对本目录 `ue4ss/` 里的文件来识别，所以清理完之前不要删本目录。
+1. 退出游戏，运行 `Launch-AC8-OP.cmd -Clean`。它只删自己放进去的 `dwmapi.dll` 和 `ue4ss` 目录，靠比对本目录 `ue4ss/` 里的文件来识别，所以清理完之前不要删本目录。
 2. 删掉本目录。存档备份在其中的 `save-backup/`，需要的话先移走。
 
 ## 改了什么
@@ -75,18 +81,18 @@ ACE COMBAT 8 的离线单机强化 Mod：超远锁定、多目标齐射、长时
 | 标准导弹备弹 | 无限 | 有限 |
 | 4/6/8AAM、LAAM、4/6/8AGM、LAGM 备弹 | 9999 | 十几到几十发 |
 
-数值都在 `mod/Scripts/config.lua`，重新运行安装器后生效。想边飞边调，就改游戏目录里的那份：`Game\Binaries\Win64\ue4ss\Mods\AC8OP\Scripts\config.lua`，存盘后约 1 秒生效。
+数值都在 `mod/Scripts/config.lua`，重新运行启动器后生效。想边飞边调，就改游戏目录里的那份：`Game\Binaries\Win64\ue4ss\Mods\AC8OP\Scripts\config.lua`，存盘后约 1 秒生效。
 
 ## 工作方式与限制
 
 - 用 UE4SS 在内存里改武器默认对象、难度表和机体参数表，每个字段写入后回读核对。游戏原有的文件不改动。
-- 进入联机地图时 Mod 会把数值还原成原版。这是最后一道保险，只在模拟测试里验证过，不能代替卸载。
-- 每次安装前把存档备份到 `save-backup/`（回放除外）。
-- 游戏更新后如果没有生效，看游戏目录里的 `Game\Binaries\Win64\ue4ss\UE4SS.log`，搜 `[AC8OP]`。下次安装或 `-Clean` 时，这份日志会归档到本目录的 `logs/`。日志里有本机路径，发给别人前先检查。
+- 进入联机地图时 Mod 会把数值还原成原版，只在模拟测试里验证过，不能代替卸载。
+- 每次启动前把存档备份到 `save-backup/`（回放除外）。
+- 游戏更新后如果没有生效，看游戏目录里的 `Game\Binaries\Win64\ue4ss\UE4SS.log`，搜 `[AC8OP]`。下次启动或 `-Clean` 时，这份日志会归档到本目录的 `logs/`。日志里有本机路径，发给别人前先检查。
 
 ## 开发
 
-Mod 是纯 Lua，不需要编译。改完 `mod/Scripts/` 后重新运行安装器即可。
+Mod 是纯 Lua，不需要编译。改完 `mod/Scripts/` 后重新运行启动器即可。
 
 | 文件 | 作用 |
 |---|---|

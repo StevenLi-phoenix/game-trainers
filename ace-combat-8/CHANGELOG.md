@@ -2,7 +2,10 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/)。
 
-> 下文是作者自用版本的记录。其中的“启动器”会跳过 EasyAntiCheat 启动游戏，公开版去掉了这部分，只留安装和卸载（`Install-AC8-OP`）。
+## [0.7.23] - 2026-12-29
+
+### Changed
+- 公开版改用作者自用的原版启动器 `Launch-AC8-OP`（不经过 EasyAntiCheat），Mod 逻辑与 0.7.21 相同。只用于单人战役。
 
 ## [0.7.22] - 2026-12-29
 

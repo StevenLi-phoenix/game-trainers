@@ -1,10 +1,11 @@
-﻿<# AC8 OP 安装器：备份存档，把 Mod 装进游戏目录。不启动游戏。重复运行会换成最新的 Mod。
+﻿<# AC8 OP 启动器：装好 Mod、离线启动 ACE COMBAT 8 后立即退出。Mod 留在游戏目录，下次启动时换成最新的。
    -CheckOnly  只做检查，不写任何文件
    -Clean      把 Mod 从游戏目录拿掉，恢复原版（联机前必须做） #>
 param([string]$GamePath, [switch]$CheckOnly, [switch]$Clean, [switch]$IgnoreRunning)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
+$APPID = '2288340'
 
 function Say([string]$m, [string]$c = 'Gray') { Write-Host ("[{0:HH:mm:ss}] {1}" -f (Get-Date), $m) -ForegroundColor $c }
 function Get-Sha([string]$p) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash }
@@ -47,11 +48,12 @@ $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $logDir = Join-Path $root "logs\$stamp"
 
 if (-not $IgnoreRunning -and (Get-Process -Name AceCombat8 -ErrorAction SilentlyContinue)) {
-    Say '游戏正在运行。先正常退出游戏，再运行这个。' Yellow; exit 2
+    Say '游戏正在运行。先正常退出游戏，再启动这个。' Yellow; exit 2
 }
 if ($CheckOnly) {
+    if (-not (Get-Process -Name steam -ErrorAction SilentlyContinue)) { Say '先启动并登录 Steam。' Yellow; exit 4 }
     Say "游戏目录：$game"
-    if (Test-Path -LiteralPath $marker) { Say 'Mod 已装在游戏目录里。' } else { Say 'Mod 没装。' }
+    if (Test-Path -LiteralPath $marker) { Say 'Mod 已装在游戏目录里。' } else { Say 'Mod 没装，下次启动时会装上。' }
     Say '检查通过，没有写入任何文件。' Green; exit 0
 }
 # 换掉上次装的 Mod，并归档上次的日志
@@ -60,6 +62,7 @@ if ($Clean) { Say '清理完成，游戏目录是原版状态。' Green; exit 0 
 foreach ($p in $proxy, $ue) {
     if (Test-Path -LiteralPath $p) { Say "游戏目录里已有别的加载器：$p。先卸载它，避免互相覆盖。" Red; exit 3 }
 }
+if (-not (Get-Process -Name steam -ErrorAction SilentlyContinue)) { Say '先启动并登录 Steam。' Yellow; exit 4 }
 Say "游戏目录：$game"
 
 # 存档备份（回放文件大且不受影响，跳过）
@@ -90,7 +93,10 @@ try {
         if (-not (Test-Path -LiteralPath $pair[1]) -or (Get-Sha $pair[0]) -ne (Get-Sha $pair[1])) { throw "加载器被安全软件拦截或改动：$($pair[1])" }
     }
 
-    Say "Mod 已装好，日志会写到 $ue\UE4SS.log" Green
+    # 直接启动本体：不经过 EasyAntiCheat，因此联机功能不可用，只能玩单机
+    $env:SteamAppId = $APPID; $env:SteamGameId = $APPID
+    $p = Start-Process -FilePath $exe -WorkingDirectory $w64 -PassThru
+    Say "已离线启动（PID $($p.Id)），Mod 日志在 $ue\UE4SS.log" Green
     exit 0
 } catch {
     Say "出错：$($_.Exception.Message)" Red

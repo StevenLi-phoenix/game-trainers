@@ -1,6 +1,18 @@
 # Changelog
 
-格式遵循 [Keep a Changelog](https://keepachangelog.com/)。本仓库发布后归档，不再更新。
+格式遵循 [Keep a Changelog](https://keepachangelog.com/)。本仓库会不定期增加内容，不保证维护和支持。
+
+## [1.1.0] - 2026-12-29
+
+### Added
+
+- ACE COMBAT 8：恢复不经过 EasyAntiCheat 的启动器，与作者自用版本相同，只用于单人战役。
+- 君子协议：请不要用来作弊、联机或打排行榜。
+- README 增加“怎么加一个新游戏”：目录结构、必写项和发布前的隐私扫描。
+
+### Changed
+
+- 仓库不归档，改为不定期增加内容，不保证维护和支持。
 
 ## [1.0.0] - 2026-12-29
 

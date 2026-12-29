@@ -1,6 +1,6 @@
 -- AC8 OP 机体参数。游戏运行时改这个文件，存盘后约 1 秒自动生效（锁定类参数要切一次武器刷新）。
 -- 游戏里读的是 <游戏>\Game\Binaries\Win64\ue4ss\Mods\AC8OP\Scripts\config.lua；
--- 本目录这份是模板，每次运行 Install-AC8-OP.cmd 时复制过去。
+-- 本目录这份是模板，每次从 Launch-AC8-OP.cmd 启动时复制过去。
 -- “提升型”参数只会往强了改：原版更强的武器保留原值。
 return {
     -- 1. 锁定

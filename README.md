@@ -4,16 +4,20 @@
 
 想给单机游戏写修改器、让程序替你玩，或者看懂一个存档格式？这里是十一款游戏的现成源码和踩坑记录：修改器、控制器 / MCP、自动玩的 bot 和存档工具。每个目录独立，带自己的说明和一份经验文档。
 
-*Personal tools for eleven games: trainers, in-game controllers (MCP / CLI), bots and save-file tools. Each folder is self-contained; project docs are in Chinese. Archived, not maintained.*
+*Personal tools for eleven games: trainers, in-game controllers (MCP / CLI), bots and save-file tools. Each folder is self-contained; project docs are in Chinese. More may be added from time to time; no promise of maintenance or support.*
 
 > [!WARNING]
 > **使用前先手动关闭联网上传：云存档同步、排行榜、成就、联机。只在离线单机下使用。** 每款游戏具体关哪几项、在哪里关，写在各目录 README 的“使用前：关闭联网上传”一节。
 >
-> 按“现状”（as is）提供，不作任何担保。仅作个人项目存档，不维护。请勿滥用，不要用于联机对战、排行榜或影响其他玩家。请自行遵守各游戏的服务条款，后果自负。与各游戏厂商无关。
+> **君子协议：这些工具主要用于单人战役和单机游玩，请不要拿来作弊、联机或打排行榜。** 工具不会替你完全断网。
+>
+> 按“现状”（as is）提供，不作任何担保。会不定期增加内容，不保证维护和支持。请勿滥用，不要用于联机对战、排行榜或影响其他玩家。请自行遵守各游戏的服务条款，后果自负。与各游戏厂商无关。
 >
 > **Before use, turn off online uploads yourself: cloud saves, leaderboards, achievements and multiplayer. Offline single-player only.** Each project's README lists what to turn off.
 >
-> Provided "as is", without warranty of any kind. A personal project archive, not maintained. Do not abuse it: no online play, no leaderboards, nothing that affects other players. You are responsible for following each game's terms of service and for the consequences. Not affiliated with any game company.
+> **Gentlemen's agreement: for campaign and solo play. Please do not use these to cheat, play online or climb leaderboards.** The tools do not fully cut network access.
+>
+> Provided "as is", without warranty of any kind. Content may be added from time to time; maintenance and support are not guaranteed. Do not abuse it: no online play, no leaderboards, nothing that affects other players. You are responsible for following each game's terms of service and for the consequences. Not affiliated with any game company.
 >
 > 完整说明 / Full text: [DISCLAIMER.md](DISCLAIMER.md) · [LICENSE](LICENSE)
 
@@ -46,9 +50,32 @@
 
 ## 仓库里没有什么
 
-不含游戏资产、解包数据表、反编译代码、存档、日志和第三方二进制。需要的数据由脚本从你自己的游戏文件生成。绕过反作弊的代码也没有收录。
+不含游戏资产、解包数据表、反编译代码、存档、日志和第三方二进制。需要的数据由脚本从你自己的游戏文件生成。
+
+ACE COMBAT 8 的启动器不经过 EasyAntiCheat，只用于单人战役，联机前要先用 `-Clean` 恢复原版。其他项目没有绕过反作弊的代码。
 
 游戏更新后工具可能失效，适用版本见各目录。
+
+## 怎么加一个新游戏
+
+1. **建目录**，用英文短横线命名，互相独立：
+
+   ```
+   <game-name>/
+   ├─ README.md
+   ├─ docs/notes.md    经验：数据在哪、踩过的坑、怎么验证
+   ├─ .gitignore       存档、日志、导出的数据、构建产物
+   └─ 源码、测试
+   ```
+
+2. **README 必写**：用途；适用的游戏版本；“使用前：关闭联网上传”，写清关哪几项、在哪里关，没核实到的照实写；怎么安装；怎么恢复原版；哪些验证过、哪些没有；第三方来源和许可。
+3. **只放自己写的东西**。游戏资产、解包数据、反编译代码、存档、日志、截图、第三方二进制都不放，改为提供从自己的游戏生成的脚本。第三方代码先核对许可，再署名。
+4. **发布前扫描隐私**，工作树和要推送的全部 git 历史都要查：
+   - 姓名、邮箱、用户名、主机名、Steam ID、存档名；
+   - 本机绝对路径、内网域名和 IP、密钥和令牌；
+   - 二进制里的字符串（如 PDB 路径）和图片元数据；
+   - 提交的作者和提交者邮箱，要用 GitHub 的 noreply 地址。
+5. 在上面的目录表加一行，有第三方许可例外就补进“许可”，再更新 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 许可
 
