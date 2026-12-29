@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+bin/
+obj/
+logs/
+decompiled/
+docs/wiki/
+docs/enums.*
+*.dll

@@ -1,0 +1,1204 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patch <patch@localhost>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: [PATCH] Add ascent parameter optimizer to the Ascent Guidance window
+
+---
+ .gitignore                                    |   2 +
+ .../AscentOptimizerTest.csproj                |   4 +
+ AscentOptimizerTest/Program.cs                |  46 ++
+ Localization/en-us.cfg                        |  34 ++
+ Localization/es-es.cfg                        |  34 +-
+ Localization/fr-fr.cfg                        |  33 ++
+ Localization/ru.cfg                           |  34 +-
+ Localization/zh-cn.cfg                        |  33 ++
+ MechJeb2/AscentOptimizer/AscentSim.cs         | 438 ++++++++++++++++++
+ MechJeb2/MechJeb2.csproj                      |   2 +
+ MechJeb2/MechJebCore.cs                       |   4 +
+ MechJeb2/MechJebModuleAscentMenu.cs           |   3 +
+ MechJeb2/MechJebModuleAscentOptimizer.cs      | 380 +++++++++++++++
+ 13 files changed, 1045 insertions(+), 2 deletions(-)
+ create mode 100644 AscentOptimizerTest/AscentOptimizerTest.csproj
+ create mode 100644 AscentOptimizerTest/Program.cs
+ create mode 100644 MechJeb2/AscentOptimizer/AscentSim.cs
+ create mode 100644 MechJeb2/MechJebModuleAscentOptimizer.cs
+
+diff --git a/.gitignore b/.gitignore
+index d6c5fc2..4b8ff8e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -191,3 +191,5 @@ fabric.properties
+ 
+ # Android studio 3.1+ serialized cache file
+ .idea/caches/build_file_checksums.ser
++
++/AscentOptimizerTest/bin/
+diff --git a/AscentOptimizerTest/AscentOptimizerTest.csproj b/AscentOptimizerTest/AscentOptimizerTest.csproj
+new file mode 100644
+index 0000000..2098c13
+--- /dev/null
++++ b/AscentOptimizerTest/AscentOptimizerTest.csproj
+@@ -0,0 +1,4 @@
++<Project Sdk="Microsoft.NET.Sdk">
++  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>disable</Nullable></PropertyGroup>
++  <ItemGroup><Compile Include="..\MechJeb2\AscentOptimizer\AscentSim.cs" /></ItemGroup>
++</Project>
+diff --git a/AscentOptimizerTest/Program.cs b/AscentOptimizerTest/Program.cs
+new file mode 100644
+index 0000000..44d5101
+--- /dev/null
++++ b/AscentOptimizerTest/Program.cs
+@@ -0,0 +1,46 @@
++﻿using System; using System.Collections.Generic; using System.Diagnostics; using MuMech.AscentOptimization;
++// 离线检查：用土星五号和坎巴拉中型火箭的近似数据，看优化结果是否落在已知量级内。
++static class T
++{
++    static BodyModel Body(double R, double mu, double day, double top, double p0, double scale, double T0)
++    {
++        int n = 400; var b = new BodyModel { Radius = R, Mu = mu, Omega = 2 * Math.PI / day, AtmTop = top, Step = top / (n - 1), Rho = new double[n], Pressure = new double[n], Sound = new double[n] };
++        for (int i = 0; i < n; i++) { double h = i * b.Step; b.Pressure[i] = p0 * Math.Exp(-h / scale); b.Rho[i] = b.Pressure[i] / (287 * T0); b.Sound[i] = Math.Sqrt(1.4 * 287 * T0); }
++        return b;
++    }
++    static AeroTable Aero(double area)
++    {
++        double[] M = { 0, 0.8, 1.1, 1.5, 2.5, 5, 10 }, Cd = { 0.25, 0.28, 0.5, 0.45, 0.3, 0.22, 0.2 }, A = { 0, 0.05, 0.1, 0.2, 1.6 };
++        var t = new AeroTable { Mach = M, AoA = A, CdA = new double[7, 5], ClA = new double[7, 5] };
++        for (int i = 0; i < 7; i++) for (int j = 0; j < 5; j++) { double s = Math.Sin(A[j]); t.CdA[i, j] = area * (Cd[i] + 6 * s * s); t.ClA[i, j] = area * 2.5 * s * Math.Cos(A[j]); }
++        return t;
++    }
++    static StageSeg S(int k, double m0, double m1, double tv, double tp, double isp) => new StageSeg { KspStage = k, StartMass = m0 * 1000, EndMass = m1 * 1000, ThrustVac = tv * 1000, ThrustPad = tp * 1000, IspVac = isp };
++    static int fails;
++    static void Check(string n, bool ok) { Console.WriteLine((ok ? "PASS " : "FAIL ") + n); if (!ok) fails++; }
++    static Result Go(string name, Problem p, double[] naive)
++    {
++        var o = new Optimizer(p); var w = Stopwatch.StartNew(); Result r = o.Solve(); w.Stop(); Result z = o.Evaluate(naive);
++        Console.WriteLine($"[{name}] {w.ElapsedMilliseconds} ms, {o.Evals} evals ok={r.Ok} {r.Why}\n  x=({string.Join(", ", Array.ConvertAll(r.X, v => v.ToString("F3")))}) dv={r.DvUsed:F0} left={r.DvLeft:F0} m={r.MassFinal / 1000:F1}t grav={r.GravityLoss:F0} drag={r.DragLoss:F0} steer={r.SteerLoss:F0} q={r.MaxQ / 1000:F1}kPa@{r.MaxQAlt / 1000:F1}km t={r.Time:F0}s\n  默认参数: ok={z.Ok} {z.Why} dv={z.DvUsed:F0} q={z.MaxQ / 1000:F1}kPa");
++        return r;
++    }
++    static int Main()
++    {
++        var earth = Body(6371000, 3.986004418e14, 86164, 140000, 101325, 7600, 255);
++        var sat = new List<StageSeg> { S(3, 2935, 860, 38700, 34500, 304), S(2, 665, 214, 5140, 2500, 421), S(1, 167, 60, 1030, 500, 421) };
++        var p = new Problem { Mode = Mode.Pvg, Body = earth, Aero = Aero(80), Stages = sat, PadPressure = 101325, TargetPe = 185000, TargetAp = 185000, Inclination = 32.5 * Math.PI / 180 };
++        Result a = Go("Saturn V / PVG", p, new[] { 50, 0.5 });
++        Check("土星五号入轨质量 125-150 t（实际约 140 t）", a.Ok && a.MassFinal > 125e3 && a.MassFinal < 150e3);
++        Check("耗费 dv 8.9-9.6 km/s", a.DvUsed > 8900 && a.DvUsed < 9600);
++        Check("最大动压 20-42 kPa（实际约 34 kPa）", a.MaxQ > 20000 && a.MaxQ < 42000);
++        var kerbin = Body(600000, 3.5316e12, 21549, 70000, 101325, 5600, 270);
++        var k = new List<StageSeg> { S(2, 120, 60, 2000, 1700, 305), S(1, 40, 14, 250, 100, 345) };
++        var c = new Problem { Mode = Mode.Classic, Body = kerbin, Aero = Aero(6), Stages = k, PadPressure = 101325, TargetPe = 80000, TargetAp = 80000, LimitQa = false };
++        Result b = Go("Kerbin / classic", c, new[] { 50, 60000, 0, 0.4 });
++        Check("坎巴拉入轨 dv 3000-3500 m/s", b.Ok && b.DvUsed > 3000 && b.DvUsed < 3500);
++        Check("不差于默认参数", b.DvUsed <= new Optimizer(c).Evaluate(new[] { 50, 60000, 0, 0.4 }).DvUsed + 5);
++        c.Mode = Mode.Classic; c.Stages = new List<StageSeg> { S(1, 100, 50, 900, 850, 300) };
++        Result d = new Optimizer(c).Evaluate(new[] { 50, 60000, 0, 0.4 }); Check("推重比小于 1 时报失败", !d.Ok); Console.WriteLine("  " + d.Why);
++        return fails;
++    }
++}
+diff --git a/Localization/en-us.cfg b/Localization/en-us.cfg
+index 01a36ab..7e81daf 100644
+--- a/Localization/en-us.cfg
++++ b/Localization/en-us.cfg
+@@ -1436,5 +1436,39 @@ Localization
+ 
+         #MechJeb_RESOURCE_MJPropellant = MJPropellant
+ 
++        // Ascent optimizer
++        #MechJeb_AscentOpt_Action = Optimize ascent
++        #MechJeb_AscentOpt_Title = Ascent optimizer
++        #MechJeb_AscentOpt_MaxQ = Max dynamic pressure:
++        #MechJeb_AscentOpt_Run = Find best parameters and fill in
++        #MechJeb_AscentOpt_Cancel = Calculating <<1>>%, click to cancel
++        #MechJeb_AscentOpt_Reading = Reading staging data...
++        #MechJeb_AscentOpt_NotLanded = Run this on the launch pad
++        #MechJeb_AscentOpt_NoStages = No stage with usable thrust found
++        #MechJeb_AscentOpt_Canceled = Canceled
++        #MechJeb_AscentOpt_Error = Calculation failed, see KSP.log
++        #MechJeb_AscentOpt_NoSolution = No parameters reach orbit: <<1>>
++        #MechJeb_AscentOpt_Applied = Filled in. Orbit takes <<1>> m/s, <<2>> m/s left
++        #MechJeb_AscentOpt_NotApplied = Done, but not filled in: ascent type changed or already launched
++        #MechJeb_AscentOpt_Before = Before
++        #MechJeb_AscentOpt_Best = Best
++        #MechJeb_AscentOpt_Fails = no orbit
++        #MechJeb_AscentOpt_TurnStartVelocity = Turn start velocity m/s
++        #MechJeb_AscentOpt_TurnEndAltitude = Turn end altitude km
++        #MechJeb_AscentOpt_TurnEndAngle = Final flight path angle °
++        #MechJeb_AscentOpt_TurnShape = Turn shape %
++        #MechJeb_AscentOpt_PitchStart = Booster pitch start m/s
++        #MechJeb_AscentOpt_PitchRate = Booster pitch rate °/s
++        #MechJeb_AscentOpt_DvUsed = ΔV to orbit m/s
++        #MechJeb_AscentOpt_DragLoss = Drag loss m/s
++        #MechJeb_AscentOpt_PeakQ = Peak dynamic pressure kPa
++        #MechJeb_AscentOpt_Fail_NoPropellant = not enough propellant
++        #MechJeb_AscentOpt_Fail_Timeout = ascent takes too long
++        #MechJeb_AscentOpt_Fail_Crash = not enough thrust or falls back
++        #MechJeb_AscentOpt_Fail_ApoapsisTooLow = apoapsis too low at burnout
++        #MechJeb_AscentOpt_Fail_ApoapsisDecayed = apoapsis drops back into the atmosphere
++        #MechJeb_AscentOpt_Fail_BurnoutInAtmosphere = out of propellant inside the atmosphere
++        #MechJeb_AscentOpt_Fail_NoGuidance = upper stages lack thrust or ΔV
++
+     }
+ }
+diff --git a/Localization/es-es.cfg b/Localization/es-es.cfg
+index e64f60f..f533431 100644
+--- a/Localization/es-es.cfg
++++ b/Localization/es-es.cfg
+@@ -1420,6 +1420,38 @@ Localization
+         #MechJeb_Future_RendevousDocking_Title = MechJeb Features - Rendezvous & Docking
+         #MechJeb_Future_RendevousDocking_Description = Unlocks the following MechJeb windows: Rendezvous Guidance, Rendezvous Autopilot, Docking Autopilot. Once unlocked, all existing MechJeb modules will be automatically upgraded to latest firmware.
+ 
+-
++        // Ascent optimizer
++        #MechJeb_AscentOpt_Action = Optimize ascent
++        #MechJeb_AscentOpt_Title = Ascent optimizer
++        #MechJeb_AscentOpt_MaxQ = Max dynamic pressure:
++        #MechJeb_AscentOpt_Run = Find best parameters and fill in
++        #MechJeb_AscentOpt_Cancel = Calculating <<1>>%, click to cancel
++        #MechJeb_AscentOpt_Reading = Reading staging data...
++        #MechJeb_AscentOpt_NotLanded = Run this on the launch pad
++        #MechJeb_AscentOpt_NoStages = No stage with usable thrust found
++        #MechJeb_AscentOpt_Canceled = Canceled
++        #MechJeb_AscentOpt_Error = Calculation failed, see KSP.log
++        #MechJeb_AscentOpt_NoSolution = No parameters reach orbit: <<1>>
++        #MechJeb_AscentOpt_Applied = Filled in. Orbit takes <<1>> m/s, <<2>> m/s left
++        #MechJeb_AscentOpt_NotApplied = Done, but not filled in: ascent type changed or already launched
++        #MechJeb_AscentOpt_Before = Before
++        #MechJeb_AscentOpt_Best = Best
++        #MechJeb_AscentOpt_Fails = no orbit
++        #MechJeb_AscentOpt_TurnStartVelocity = Turn start velocity m/s
++        #MechJeb_AscentOpt_TurnEndAltitude = Turn end altitude km
++        #MechJeb_AscentOpt_TurnEndAngle = Final flight path angle °
++        #MechJeb_AscentOpt_TurnShape = Turn shape %
++        #MechJeb_AscentOpt_PitchStart = Booster pitch start m/s
++        #MechJeb_AscentOpt_PitchRate = Booster pitch rate °/s
++        #MechJeb_AscentOpt_DvUsed = ΔV to orbit m/s
++        #MechJeb_AscentOpt_DragLoss = Drag loss m/s
++        #MechJeb_AscentOpt_PeakQ = Peak dynamic pressure kPa
++        #MechJeb_AscentOpt_Fail_NoPropellant = not enough propellant
++        #MechJeb_AscentOpt_Fail_Timeout = ascent takes too long
++        #MechJeb_AscentOpt_Fail_Crash = not enough thrust or falls back
++        #MechJeb_AscentOpt_Fail_ApoapsisTooLow = apoapsis too low at burnout
++        #MechJeb_AscentOpt_Fail_ApoapsisDecayed = apoapsis drops back into the atmosphere
++        #MechJeb_AscentOpt_Fail_BurnoutInAtmosphere = out of propellant inside the atmosphere
++        #MechJeb_AscentOpt_Fail_NoGuidance = upper stages lack thrust or ΔV
+     }
+ }
+diff --git a/Localization/fr-fr.cfg b/Localization/fr-fr.cfg
+index fb02cd8..da17a2c 100644
+--- a/Localization/fr-fr.cfg
++++ b/Localization/fr-fr.cfg
+@@ -1437,5 +1437,38 @@ Localization
+ 
+         #MechJeb_RESOURCE_MJPropellant = CarburantMJ
+ 
++        // Ascent optimizer
++        #MechJeb_AscentOpt_Action = Optimize ascent
++        #MechJeb_AscentOpt_Title = Ascent optimizer
++        #MechJeb_AscentOpt_MaxQ = Max dynamic pressure:
++        #MechJeb_AscentOpt_Run = Find best parameters and fill in
++        #MechJeb_AscentOpt_Cancel = Calculating <<1>>%, click to cancel
++        #MechJeb_AscentOpt_Reading = Reading staging data...
++        #MechJeb_AscentOpt_NotLanded = Run this on the launch pad
++        #MechJeb_AscentOpt_NoStages = No stage with usable thrust found
++        #MechJeb_AscentOpt_Canceled = Canceled
++        #MechJeb_AscentOpt_Error = Calculation failed, see KSP.log
++        #MechJeb_AscentOpt_NoSolution = No parameters reach orbit: <<1>>
++        #MechJeb_AscentOpt_Applied = Filled in. Orbit takes <<1>> m/s, <<2>> m/s left
++        #MechJeb_AscentOpt_NotApplied = Done, but not filled in: ascent type changed or already launched
++        #MechJeb_AscentOpt_Before = Before
++        #MechJeb_AscentOpt_Best = Best
++        #MechJeb_AscentOpt_Fails = no orbit
++        #MechJeb_AscentOpt_TurnStartVelocity = Turn start velocity m/s
++        #MechJeb_AscentOpt_TurnEndAltitude = Turn end altitude km
++        #MechJeb_AscentOpt_TurnEndAngle = Final flight path angle °
++        #MechJeb_AscentOpt_TurnShape = Turn shape %
++        #MechJeb_AscentOpt_PitchStart = Booster pitch start m/s
++        #MechJeb_AscentOpt_PitchRate = Booster pitch rate °/s
++        #MechJeb_AscentOpt_DvUsed = ΔV to orbit m/s
++        #MechJeb_AscentOpt_DragLoss = Drag loss m/s
++        #MechJeb_AscentOpt_PeakQ = Peak dynamic pressure kPa
++        #MechJeb_AscentOpt_Fail_NoPropellant = not enough propellant
++        #MechJeb_AscentOpt_Fail_Timeout = ascent takes too long
++        #MechJeb_AscentOpt_Fail_Crash = not enough thrust or falls back
++        #MechJeb_AscentOpt_Fail_ApoapsisTooLow = apoapsis too low at burnout
++        #MechJeb_AscentOpt_Fail_ApoapsisDecayed = apoapsis drops back into the atmosphere
++        #MechJeb_AscentOpt_Fail_BurnoutInAtmosphere = out of propellant inside the atmosphere
++        #MechJeb_AscentOpt_Fail_NoGuidance = upper stages lack thrust or ΔV
+     }
+ }
+diff --git a/Localization/ru.cfg b/Localization/ru.cfg
+index 176ad12..f7cca7a 100644
+--- a/Localization/ru.cfg
++++ b/Localization/ru.cfg
+@@ -1434,6 +1434,38 @@ Localization
+         #MechJeb_Future_AscentLandingSpaceplane_Title = Возможности MechJeb - Подъем, Посадка, Космический самолет
+         #MechJeb_Future_AscentLandingSpaceplane_Description = Разблокирует следующие окна MechJeb: Автопилот подъема, Автопилот посадки, Управление космическим самолетом. После разблокировки все существующие модули MechJeb автоматически обновляются до последней прошивки.
+ 
+-
++        // Ascent optimizer
++        #MechJeb_AscentOpt_Action = Optimize ascent
++        #MechJeb_AscentOpt_Title = Ascent optimizer
++        #MechJeb_AscentOpt_MaxQ = Max dynamic pressure:
++        #MechJeb_AscentOpt_Run = Find best parameters and fill in
++        #MechJeb_AscentOpt_Cancel = Calculating <<1>>%, click to cancel
++        #MechJeb_AscentOpt_Reading = Reading staging data...
++        #MechJeb_AscentOpt_NotLanded = Run this on the launch pad
++        #MechJeb_AscentOpt_NoStages = No stage with usable thrust found
++        #MechJeb_AscentOpt_Canceled = Canceled
++        #MechJeb_AscentOpt_Error = Calculation failed, see KSP.log
++        #MechJeb_AscentOpt_NoSolution = No parameters reach orbit: <<1>>
++        #MechJeb_AscentOpt_Applied = Filled in. Orbit takes <<1>> m/s, <<2>> m/s left
++        #MechJeb_AscentOpt_NotApplied = Done, but not filled in: ascent type changed or already launched
++        #MechJeb_AscentOpt_Before = Before
++        #MechJeb_AscentOpt_Best = Best
++        #MechJeb_AscentOpt_Fails = no orbit
++        #MechJeb_AscentOpt_TurnStartVelocity = Turn start velocity m/s
++        #MechJeb_AscentOpt_TurnEndAltitude = Turn end altitude km
++        #MechJeb_AscentOpt_TurnEndAngle = Final flight path angle °
++        #MechJeb_AscentOpt_TurnShape = Turn shape %
++        #MechJeb_AscentOpt_PitchStart = Booster pitch start m/s
++        #MechJeb_AscentOpt_PitchRate = Booster pitch rate °/s
++        #MechJeb_AscentOpt_DvUsed = ΔV to orbit m/s
++        #MechJeb_AscentOpt_DragLoss = Drag loss m/s
++        #MechJeb_AscentOpt_PeakQ = Peak dynamic pressure kPa
++        #MechJeb_AscentOpt_Fail_NoPropellant = not enough propellant
++        #MechJeb_AscentOpt_Fail_Timeout = ascent takes too long
++        #MechJeb_AscentOpt_Fail_Crash = not enough thrust or falls back
++        #MechJeb_AscentOpt_Fail_ApoapsisTooLow = apoapsis too low at burnout
++        #MechJeb_AscentOpt_Fail_ApoapsisDecayed = apoapsis drops back into the atmosphere
++        #MechJeb_AscentOpt_Fail_BurnoutInAtmosphere = out of propellant inside the atmosphere
++        #MechJeb_AscentOpt_Fail_NoGuidance = upper stages lack thrust or ΔV
+     }
+ }
+diff --git a/Localization/zh-cn.cfg b/Localization/zh-cn.cfg
+index cc4a2e2..4feacff 100644
+--- a/Localization/zh-cn.cfg
++++ b/Localization/zh-cn.cfg
+@@ -1431,5 +1431,38 @@ Localization
+         
+         #MechJeb_RESOURCE_MJPropellant = MJ单组元推进剂
+ 
++        // Ascent optimizer
++        #MechJeb_AscentOpt_Action = 优化上升参数
++        #MechJeb_AscentOpt_Title = 上升参数优化
++        #MechJeb_AscentOpt_MaxQ = 最大动压：
++        #MechJeb_AscentOpt_Run = 计算最优参数并填入
++        #MechJeb_AscentOpt_Cancel = 计算中 <<1>>%，点此取消
++        #MechJeb_AscentOpt_Reading = 正在读取分级数据…
++        #MechJeb_AscentOpt_NotLanded = 请在发射台上计算
++        #MechJeb_AscentOpt_NoStages = 没有找到有推力的分级
++        #MechJeb_AscentOpt_Canceled = 已取消
++        #MechJeb_AscentOpt_Error = 计算出错，见 KSP.log
++        #MechJeb_AscentOpt_NoSolution = 找不到能入轨的参数：<<1>>
++        #MechJeb_AscentOpt_Applied = 已填入。入轨耗费 <<1>> m/s，剩余 <<2>> m/s
++        #MechJeb_AscentOpt_NotApplied = 已算完但没有填入：上升模式变了或已经起飞
++        #MechJeb_AscentOpt_Before = 原来
++        #MechJeb_AscentOpt_Best = 最优
++        #MechJeb_AscentOpt_Fails = 入不了轨
++        #MechJeb_AscentOpt_TurnStartVelocity = 转向起始速度 m/s
++        #MechJeb_AscentOpt_TurnEndAltitude = 转向结束高度 km
++        #MechJeb_AscentOpt_TurnEndAngle = 最终角度 °
++        #MechJeb_AscentOpt_TurnShape = 转向形状 %
++        #MechJeb_AscentOpt_PitchStart = 起转速度 m/s
++        #MechJeb_AscentOpt_PitchRate = 俯仰速率 °/s
++        #MechJeb_AscentOpt_DvUsed = 入轨耗费 m/s
++        #MechJeb_AscentOpt_DragLoss = 阻力损失 m/s
++        #MechJeb_AscentOpt_PeakQ = 最大动压 kPa
++        #MechJeb_AscentOpt_Fail_NoPropellant = 推进剂不够入轨
++        #MechJeb_AscentOpt_Fail_Timeout = 上升超时
++        #MechJeb_AscentOpt_Fail_Crash = 推力不足或坠落
++        #MechJeb_AscentOpt_Fail_ApoapsisTooLow = 推进剂用完时远点不够高
++        #MechJeb_AscentOpt_Fail_ApoapsisDecayed = 滑行中远点掉回大气
++        #MechJeb_AscentOpt_Fail_BurnoutInAtmosphere = 大气段就用完了推进剂
++        #MechJeb_AscentOpt_Fail_NoGuidance = 上面级推力或 Δv 不够
+     }
+ }
+diff --git a/MechJeb2/AscentOptimizer/AscentSim.cs b/MechJeb2/AscentOptimizer/AscentSim.cs
+new file mode 100644
+index 0000000..26f1124
+--- /dev/null
++++ b/MechJeb2/AscentOptimizer/AscentSim.cs
+@@ -0,0 +1,438 @@
++﻿using System;
++using System.Collections.Generic;
++using System.Threading;
++
++namespace MuMech.AscentOptimization
++{
++    // 上升段的二维质点模拟和参数搜索。不依赖 Unity，可以离线测试，也可以放在后台线程里跑。
++    // 单位：m, kg, N, s, rad（界面和 MechJeb 参数用度的地方另行注明）。
++
++    public class StageSeg
++    {
++        public int KspStage;
++        public double StartMass, EndMass, ThrustVac, ThrustPad, IspVac;
++        public double Mdot => ThrustVac / (IspVac * 9.80665);
++        public double DvVac => IspVac * 9.80665 * Math.Log(StartMass / EndMass);
++    }
++
++    public class BodyModel
++    {
++        public double Radius, Mu, Omega, AtmTop;
++        public double Step;                       // 高度表间距
++        public double[] Rho, Pressure, Sound;     // kg/m^3, Pa, m/s
++
++        public void Atmosphere(double h, out double rho, out double p, out double a)
++        {
++            if (Rho == null || h >= AtmTop) { rho = 0; p = 0; a = 300; return; }
++            double x = Math.Max(0, h) / Step;
++            int i = Math.Min((int)x, Rho.Length - 2);
++            double f = Math.Min(1, x - i);
++            rho = Rho[i] + (Rho[i + 1] - Rho[i]) * f;
++            p = Pressure[i] + (Pressure[i + 1] - Pressure[i]) * f;
++            a = Sound[i] + (Sound[i + 1] - Sound[i]) * f;
++        }
++    }
++
++    public class AeroTable
++    {
++        public double[] Mach, AoA;     // AoA 用弧度
++        public double[,] CdA, ClA;     // m^2
++
++        public void Lookup(double mach, double aoa, out double cda, out double cla)
++        {
++            int i = Find(Mach, mach, out double f), j = Find(AoA, aoa, out double g);
++            cda = Lerp2(CdA, i, j, f, g);
++            cla = Lerp2(ClA, i, j, f, g);
++        }
++
++        private static double Lerp2(double[,] t, int i, int j, double f, double g) =>
++            (t[i, j] * (1 - f) + t[i + 1, j] * f) * (1 - g) + (t[i, j + 1] * (1 - f) + t[i + 1, j + 1] * f) * g;
++
++        private static int Find(double[] a, double x, out double f)
++        {
++            int i = 0;
++            while (i < a.Length - 2 && x > a[i + 1]) i++;
++            f = Math.Max(0, Math.Min(1, (x - a[i]) / (a[i + 1] - a[i])));
++            return i;
++        }
++    }
++
++    public enum Mode { Classic, Pvg }
++
++    // 失败原因；界面文字在 Localization 的 #MechJeb_AscentOpt_Fail_<名字>
++    public enum Failure { None, NoPropellant, Timeout, Crash, ApoapsisTooLow, ApoapsisDecayed, BurnoutInAtmosphere, NoGuidance }
++
++    public class Problem
++    {
++        public Mode Mode;
++        public BodyModel Body;
++        public AeroTable Aero;
++        public List<StageSeg> Stages;             // 从最先点火的一级排起
++        public double PadPressure, PadAltitude;
++        public double TargetPe, TargetAp;         // 高度，m
++        public double Inclination;                // rad
++        public double MaxQ = 40000;               // Pa，超过就罚分
++        public bool LimitQa = true; public double QaLimit = 2000;        // Pa*rad，MJ 的 Qα 限制
++        public bool LimitAoA = true; public double MaxAoA = 5 * Math.PI / 180, AoAFadeQ = 2500;
++        public double PvgQTrigger = 10000;        // Pa，PVG 在动压回落到这个值后接管
++        public double StageGap = 1.5;             // 级间无推力时间，s
++        public double ThrustScale = 1, DragScale = 1;
++        public Problem Perturbed(double thrust, double drag)
++        {
++            var p = (Problem)MemberwiseClone(); p.ThrustScale = thrust; p.DragScale = drag; return p;
++        }
++    }
++
++    public class Sample { public double T, H, Speed, Pitch, Q, AoA, Mass, Downrange; }
++
++    public class Result
++    {
++        public double[] X;
++        public bool Ok; public Failure Why = Failure.None;
++        public double DvUsed, DvLeft, MassFinal, GravityLoss, DragLoss, SteerLoss, MaxQ, MaxQAlt, MaxQa, Time;
++        public double Score = 1e9;
++        public List<Sample> Trace;
++    }
++
++    public class Simulator
++    {
++        private const double G0 = 9.80665, Deg = Math.PI / 180;
++        private readonly Problem _p;
++        private readonly double _rp, _ra, _vTarget;
++
++        private struct St { public double R, Th, Vr, Vt; }
++
++        // 单次飞行的可变状态
++        private St _s; private double _m, _t; private int _seg; private double _gap;
++        private Result _res; private List<Sample> _trace; private double _nextSample;
++
++        public Simulator(Problem p)
++        {
++            _p = p; _rp = p.Body.Radius + p.TargetPe; _ra = p.Body.Radius + Math.Max(p.TargetAp, p.TargetPe);
++            _vTarget = Math.Sqrt(p.Body.Mu * (2 / _rp - 2 / (_rp + _ra)));
++        }
++
++        private double AirSpeed(double r) => _p.Body.Omega * r * Math.Cos(_p.Inclination);
++        private double Alt => _s.R - _p.Body.Radius;
++        private double SurfFpa() => Math.Atan2(_s.Vr, Math.Max(1e-6, _s.Vt - AirSpeed(_s.R)));
++        private double SurfSpeed() { double u = _s.Vt - AirSpeed(_s.R); return Math.Sqrt(u * u + _s.Vr * _s.Vr); }
++
++        private void Reset(bool trace)
++        {
++            double r = _p.Body.Radius + _p.PadAltitude;
++            _s = new St { R = r, Vt = AirSpeed(r) }; _m = _p.Stages[0].StartMass; _t = 0; _seg = 0; _gap = 0;
++            _res = new Result(); _trace = trace ? new List<Sample>() : null; _nextSample = 0;
++        }
++
++        // MechJeb 的攻角限制：把期望俯仰拉回到表面速度方向附近
++        private double Limit(double pitch, double q)
++        {
++            if (SurfSpeed() < 1) return pitch;
++            double fpa = SurfFpa(), max;
++            if (_p.LimitQa) max = q > 0 ? _p.QaLimit / q : Math.PI;
++            else if (_p.LimitAoA) max = Alt < _p.Body.AtmTop ? _p.MaxAoA * (q < _p.AoAFadeQ ? _p.AoAFadeQ / Math.Max(q, 1e-3) : 1) : Math.PI;
++            else return pitch;
++            return Math.Max(fpa - max, Math.Min(fpa + max, pitch));
++        }
++
++        private double Q() { _p.Body.Atmosphere(Alt, out double rho, out _, out _); double v = SurfSpeed(); return 0.5 * rho * v * v; }
++
++        private St Deriv(St s, double m, double pitch, double throttle, StageSeg g, out double drag, out double thrust, out double q, out double aoa)
++        {
++            _p.Body.Atmosphere(s.R - _p.Body.Radius, out double rho, out double pr, out double a);
++            double u = s.Vt - AirSpeed(s.R), v = Math.Sqrt(u * u + s.Vr * s.Vr);
++            q = 0.5 * rho * v * v; drag = 0; thrust = 0; aoa = 0;
++            double ar = 0, at = 0;
++            if (q > 0.01)
++            {
++                double da = pitch - Math.Atan2(s.Vr, u); da = Math.Atan2(Math.Sin(da), Math.Cos(da)); aoa = Math.Abs(da);
++                _p.Aero.Lookup(v / a, Math.Min(aoa, Math.PI / 2), out double cda, out double cla);
++                drag = q * cda * _p.DragScale; double lift = q * cla * _p.DragScale * Math.Sign(da);
++                ar += (-drag * s.Vr + lift * u) / v / m; at += (-drag * u - lift * s.Vr) / v / m;
++            }
++            if (g != null && throttle > 0)
++            {
++                double f = _p.PadPressure > 0 ? pr / _p.PadPressure : 0;
++                thrust = Math.Max(0, g.ThrustVac + (g.ThrustPad - g.ThrustVac) * f) * _p.ThrustScale * throttle;
++                ar += thrust * Math.Sin(pitch) / m; at += thrust * Math.Cos(pitch) / m;
++            }
++            return new St { R = s.Vr, Th = s.Vt / s.R, Vr = ar - _p.Body.Mu / (s.R * s.R) + s.Vt * s.Vt / s.R, Vt = at - s.Vr * s.Vt / s.R };
++        }
++
++        private static St Add(St a, St b, double h) => new St { R = a.R + b.R * h, Th = a.Th + b.Th * h, Vr = a.Vr + b.Vr * h, Vt = a.Vt + b.Vt * h };
++
++        // 走一步；返回 false 表示推进剂用完
++        private bool Step(double pitch, double throttle, double dt)
++        {
++            StageSeg g = null;
++            if (throttle > 0)
++            {
++                if (_seg >= _p.Stages.Count) return false;
++                if (_gap > 0) { dt = Math.Min(dt, _gap); _gap -= dt; throttle = 0; if (_gap < 1e-9) _gap = 0; }
++                else
++                {
++                    g = _p.Stages[_seg];
++                    dt = Math.Min(dt, (_m - g.EndMass) / (g.Mdot * throttle * _p.ThrustScale) + 1e-9);
++                }
++            }
++            double md = g == null ? 0 : g.Mdot * throttle * _p.ThrustScale;
++            St k1 = Deriv(_s, _m, pitch, throttle, g, out double drag, out double thrust, out double q, out double aoa);
++            St k2 = Deriv(Add(_s, k1, dt / 2), _m - md * dt / 2, pitch, throttle, g, out _, out _, out _, out _);
++            St k3 = Deriv(Add(_s, k2, dt / 2), _m - md * dt / 2, pitch, throttle, g, out _, out _, out _, out _);
++            St k4 = Deriv(Add(_s, k3, dt), _m - md * dt, pitch, throttle, g, out _, out _, out _, out _);
++
++            if (q > _res.MaxQ) { _res.MaxQ = q; _res.MaxQAlt = Alt; }
++            _res.MaxQa = Math.Max(_res.MaxQa, q * aoa);
++            double vi = Math.Sqrt(_s.Vr * _s.Vr + _s.Vt * _s.Vt), fpaI = Math.Atan2(_s.Vr, _s.Vt);
++            if (thrust > 0)
++            {
++                _res.GravityLoss += _p.Body.Mu / (_s.R * _s.R) * Math.Sin(fpaI) * dt;
++                _res.SteerLoss += thrust / _m * (1 - Math.Cos(pitch - fpaI)) * dt;
++            }
++            _res.DragLoss += drag / _m * dt;
++            if (_trace != null && _t >= _nextSample)
++            {
++                _trace.Add(new Sample { T = _t, H = Alt, Speed = vi, Pitch = pitch / Deg, Q = q, AoA = aoa / Deg, Mass = _m, Downrange = (_s.Th - _p.Body.Omega * Math.Cos(_p.Inclination) * _t) * _p.Body.Radius });
++                _nextSample = _t + 2;
++            }
++
++            _s.R += dt / 6 * (k1.R + 2 * k2.R + 2 * k3.R + k4.R);
++            _s.Th += dt / 6 * (k1.Th + 2 * k2.Th + 2 * k3.Th + k4.Th);
++            _s.Vr += dt / 6 * (k1.Vr + 2 * k2.Vr + 2 * k3.Vr + k4.Vr);
++            _s.Vt += dt / 6 * (k1.Vt + 2 * k2.Vt + 2 * k3.Vt + k4.Vt);
++            _m -= md * dt; _t += dt;
++            if (g != null && _m <= g.EndMass + 1e-6 * g.StartMass)
++            {
++                _res.DvUsed += g.DvVac; _seg++; _gap = _p.StageGap;
++                if (_seg >= _p.Stages.Count) return false;
++                _m = _p.Stages[_seg].StartMass;
++            }
++            return true;
++        }
++
++        private double PartialDv()
++        {
++            if (_seg >= _p.Stages.Count) return 0;
++            StageSeg g = _p.Stages[_seg]; return g.IspVac * G0 * Math.Log(g.StartMass / _m);
++        }
++
++        private double DvLeft()
++        {
++            double d = 0;
++            for (int i = _seg; i < _p.Stages.Count; i++) d += _p.Stages[i].DvVac;
++            return d - PartialDv();
++        }
++
++        private void Orbit(out double ap, out double pe)
++        {
++            double mu = _p.Body.Mu, v2 = _s.Vr * _s.Vr + _s.Vt * _s.Vt, h = _s.R * _s.Vt, e = v2 / 2 - mu / _s.R;
++            double ecc = Math.Sqrt(Math.Max(0, 1 + 2 * e * h * h / (mu * mu))), l = h * h / mu;
++            pe = l / (1 + ecc); ap = ecc < 1 ? l / (1 - ecc) : double.PositiveInfinity;
++        }
++
++        private Result Fail(Failure why, double badness)
++        {
++            _res.Ok = false; _res.Why = why; _res.Score = 1e5 + badness; _res.Time = _t; _res.Trace = _trace; return _res;
++        }
++
++        private Result Finish(double extraDv)
++        {
++            _res.DvUsed += PartialDv() + extraDv; _res.DvLeft = DvLeft() - extraDv; _res.Time = _t; _res.Trace = _trace;
++            _res.MassFinal = _m;
++            if (_res.DvLeft < 0) return Fail(Failure.NoPropellant, -_res.DvLeft);
++            _res.Ok = true;
++            _res.Score = _res.DvUsed + Math.Max(0, _res.MaxQ - _p.MaxQ) * 0.05;
++            return _res;
++        }
++
++        // ---------- MechJeb 经典上升 ----------
++        // x = 转向起始速度(m/s), 转向结束高度(m), 最终角度(deg), 形状指数
++        public Result Classic(double[] x, bool trace = false)
++        {
++            Reset(trace);
++            double vs = x[0], hEnd = x[1], endAng = x[2] * Deg, shape = x[3], hAuto = 0.05 * _p.Body.AtmTop, hTurn = -1, padH = Alt;
++            while (true)
++            {
++                if (_t > 3000) return Fail(Failure.Timeout, 1e4);
++                if (Alt < padH - 50) return Fail(Failure.Crash, 5e4 - _t);
++                Orbit(out double ap, out _);
++                if (ap >= _rp) break;
++                double pitch;
++                if (hTurn < 0 && Alt < hAuto && SurfSpeed() < vs) pitch = Math.PI / 2;
++                else
++                {
++                    if (hTurn < 0) hTurn = Math.Min(Alt, hAuto);
++                    double f = (Alt - hTurn) / Math.Max(1, hEnd - hTurn);
++                    pitch = f >= 1 ? endAng : Math.PI / 2 - Math.Pow(Math.Max(0, f), shape) * (Math.PI / 2 - endAng);
++                    pitch = Limit(pitch, Q());
++                }
++                if (!Step(pitch, 1, Alt < 60000 ? 0.5 : 1)) return Fail(Failure.ApoapsisTooLow, _rp - ap);
++            }
++            // 滑行出大气，再补远点并圆化
++            while (Alt < _p.Body.AtmTop && _s.Vr > 0) Step(Math.Atan2(_s.Vr, _s.Vt), 0, 1);
++            Orbit(out double ap2, out double pe2);
++            if (ap2 < _p.Body.Radius + Math.Min(_p.Body.AtmTop, _p.TargetPe * 0.9)) return Fail(Failure.ApoapsisDecayed, _rp - ap2);
++            double mu = _p.Body.Mu, r = _s.R, vNow = Math.Sqrt(_s.Vr * _s.Vr + _s.Vt * _s.Vt);
++            double raise = ap2 < _rp ? Math.Max(0, vNow * (1 - ap2 / _rp) * 0.5) : 0;
++            double vAp = Math.Sqrt(Math.Max(0, mu * (2 / _rp - 2 / (_rp + pe2)))), vNeed = Math.Sqrt(mu * (2 / _rp - 2 / (_rp + _ra)));
++            return Finish(raise + Math.Abs(vNeed - vAp));
++        }
++
++        // ---------- MechJeb PVG（RSS/RO）----------
++        // x = 起转速度(m/s), 俯仰速率(deg/s)
++        public Result Pvg(double[] x, bool trace = false)
++        {
++            Reset(trace);
++            double tPitch = -1, qPeak = 0, padH = Alt; bool zeroLift = false;
++            while (true)
++            {
++                if (_t > 1500) return Fail(Failure.Timeout, 1e4);
++                if (Alt < padH - 50) return Fail(Failure.Crash, 5e4 - _t);
++                double q = Q(); qPeak = Math.Max(qPeak, q);
++                if (tPitch >= 0 && qPeak > q * 1.1 && q < _p.PvgQTrigger) break;
++                double pitch = Math.PI / 2;
++                if (tPitch < 0) { if (SurfSpeed() > x[0]) tPitch = _t; }
++                else if (!zeroLift)
++                {
++                    pitch = Math.PI / 2 - (_t - tPitch) * x[1] * Deg;
++                    if (pitch < 87 * Deg && pitch > SurfFpa()) zeroLift = true;
++                }
++                if (zeroLift) pitch = SurfFpa();
++                if (!Step(Limit(pitch, q), 1, 0.5)) return Fail(Failure.BurnoutInAtmosphere, 3e4);
++            }
++            // 制导段：线性正切律，解两个系数让关机点的高度和径向速度到位
++            var s0 = _s; double m0 = _m, t0 = _t, gap0 = _gap, dv0 = _res.DvUsed; int seg0 = _seg; Result r0 = Copy(_res);
++            var tr0 = _trace; _trace = null;
++            double fpa = Math.Atan2(_s.Vr, _s.Vt), best = double.MaxValue; double[] bestAb = null;
++            foreach (double a0 in new[] { Math.Tan(fpa) + 0.15, 0.3, 0.7, 1.2 })
++            {
++                double[] ab = { a0, a0 / 3.5 };
++                for (int it = 0; it < 14; it++)
++                {
++                    double[] e = Shoot(ab); double n = Norm(e);
++                    if (n < best) { best = n; bestAb = (double[])ab.Clone(); }
++                    if (n < 0.02) break;
++                    const double d = 1e-4;
++                    double[] ea = Shoot(new[] { ab[0] + d, ab[1] }), eb = Shoot(new[] { ab[0], ab[1] + d });
++                    double j00 = (ea[0] - e[0]) / d, j01 = (eb[0] - e[0]) / d, j10 = (ea[1] - e[1]) / d, j11 = (eb[1] - e[1]) / d, det = j00 * j11 - j01 * j10;
++                    if (Math.Abs(det) < 1e-9) break;
++                    double da = (-e[0] * j11 + e[1] * j01) / det, db = (-e[1] * j00 + e[0] * j10) / det;
++                    double k = Math.Min(1, 0.4 / Math.Max(1e-9, Math.Max(Math.Abs(da), Math.Abs(db))));
++                    ab[0] += da * k; ab[1] += db * k;
++                }
++                if (best < 0.02) break;
++            }
++            if (bestAb == null || best > 0.2) { Restore(); return Fail(Failure.NoGuidance, 1e4 + Math.Min(1e4, best * 1000)); }
++            Restore(); _trace = tr0; Shoot(bestAb, false);
++            return Finish(0);
++
++            void Restore() { _s = s0; _m = m0; _t = t0; _gap = gap0; _seg = seg0; _res = Copy(r0); _res.DvUsed = dv0; }
++
++            // 残差：高度差(50 km 为 1)、径向速度(300 m/s 为 1)、没达到的水平速度(100 m/s 为 1)
++            double[] Shoot(double[] c, bool reset = true)
++            {
++                if (reset) Restore();
++                double short_ = 0;
++                while (true)
++                {
++                    double v = Math.Sqrt(_s.Vr * _s.Vr + _s.Vt * _s.Vt);
++                    if (v >= _vTarget) break;
++                    double pitch = Limit(Math.Atan(c[0] - c[1] * (_t - t0) / 100), Q()), dt = 2;
++                    if (_seg < _p.Stages.Count && _gap <= 0)
++                    {
++                        double acc = _p.Stages[_seg].ThrustVac * _p.ThrustScale / _m; dt = Math.Min(2, Math.Max(1e-3, (_vTarget - v) / acc));
++                        if (_vTarget - v < 1e-3) break;
++                    }
++                    if (Alt < 0 || _t - t0 > 2500 || !Step(pitch, 1, dt)) { short_ = (_vTarget - v) / 100; break; }
++                }
++                double sg = Math.Sign(_s.R - _rp); if (sg == 0) sg = 1;
++                return new[] { (_s.R - _rp) / 50000 + sg * short_, _s.Vr / 300 };
++            }
++        }
++
++        private static double Norm(double[] e) => Math.Sqrt(e[0] * e[0] + e[1] * e[1]);
++        private static Result Copy(Result r) => new Result { DvUsed = r.DvUsed, GravityLoss = r.GravityLoss, DragLoss = r.DragLoss, SteerLoss = r.SteerLoss, MaxQ = r.MaxQ, MaxQAlt = r.MaxQAlt, MaxQa = r.MaxQa };
++
++        public Result Run(double[] x, bool trace = false) { Result r = _p.Mode == Mode.Classic ? Classic(x, trace) : Pvg(x, trace); r.X = x; return r; }
++    }
++
++    public class Optimizer
++    {
++        private readonly Problem _p; private readonly Simulator _nom, _bad;
++        public readonly double[] Lo, Hi;
++        public volatile int Evals; public volatile float Progress;
++        public CancellationToken Cancel;
++
++        public Optimizer(Problem p)
++        {
++            _p = p; _nom = new Simulator(p);
++            _bad = new Simulator(p.Perturbed(0.98, 1.2));  // 推力低 2%、阻力高 20%：避免选到一偏就掉的参数
++            double top = Math.Max(20000, p.Body.AtmTop);
++            if (p.Mode == Mode.Classic) { Lo = new[] { 15, 0.35 * top, 0, 0.2 }; Hi = new[] { 250, 1.3 * top, 25, 1.2 }; }
++            else { Lo = new[] { 15.0, 0.08 }; Hi = new[] { 200, 2.0 }; }
++        }
++
++        private double[] Real(double[] u) { var x = new double[u.Length]; for (int i = 0; i < u.Length; i++) x[i] = Lo[i] + (Hi[i] - Lo[i]) * Math.Max(0, Math.Min(1, u[i])); return x; }
++
++        public double Score(double[] u)
++        {
++            if (Cancel.IsCancellationRequested) throw new OperationCanceledException();
++            double pen = 0; foreach (double v in u) pen += v < 0 ? -v : v > 1 ? v - 1 : 0;
++            double[] x = Real(u); Evals++;
++            double a = _nom.Run(x).Score; if (a >= 1e5) return a + pen * 1000;
++            double b = _bad.Run(x).Score; if (b >= 1e5) b = a + 500;   // 标称可行但偏差下失败，重罚
++            return 0.6 * a + 0.4 * b + pen * 1000;
++        }
++
++        public Result Solve()
++        {
++            int n = Lo.Length; var rnd = new Random(12345);
++            int coarse = n == 2 ? 225 : 700;
++            var pts = new List<KeyValuePair<double, double[]>>();
++            for (int k = 0; k < coarse; k++)
++            {
++                var u = new double[n];
++                if (n == 2) { u[0] = (k % 15 + 0.5) / 15; u[1] = Math.Pow((k / 15 + 0.5) / 15, 1.5); }   // 慢转区域加密
++                else for (int i = 0; i < n; i++) u[i] = Halton(k + 1, new[] { 2, 3, 5, 7 }[i]);
++                pts.Add(new KeyValuePair<double, double[]>(Score(u), u)); Progress = 0.6f * k / coarse;
++            }
++            pts.Sort((a, b) => a.Key.CompareTo(b.Key));
++            double[] best = pts[0].Value; double bs = pts[0].Key;
++            int starts = 4;
++            for (int k = 0; k < starts; k++)
++            {
++                double[] u = NelderMead(pts[k * 2].Value, k == 0 ? 0.08 : 0.12, out double s);
++                if (s < bs) { bs = s; best = u; }
++                Progress = 0.6f + 0.4f * (k + 1) / starts;
++            }
++            return _nom.Run(Real(best), true);
++        }
++
++        public Result Evaluate(double[] x) => _nom.Run(x, true);
++
++        private static double Halton(int i, int b) { double f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i /= b; } return r; }
++
++        private double[] NelderMead(double[] x0, double size, out double fBest)
++        {
++            int n = x0.Length; var x = new double[n + 1][]; var f = new double[n + 1];
++            for (int i = 0; i <= n; i++) { x[i] = (double[])x0.Clone(); if (i > 0) x[i][i - 1] += x[i][i - 1] > 0.5 ? -size : size; f[i] = Score(x[i]); }
++            for (int it = 0; it < 60 * n; it++)
++            {
++                Array.Sort(f, x);
++                if (Math.Abs(f[n] - f[0]) < 0.05) break;
++                var c = new double[n]; for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) c[j] += x[i][j] / n;
++                double[] P(double t) { var y = new double[n]; for (int j = 0; j < n; j++) y[j] = c[j] + t * (x[n][j] - c[j]); return y; }
++                double[] xr = P(-1); double fr = Score(xr);
++                if (fr < f[0]) { double[] xe = P(-2); double fe = Score(xe); if (fe < fr) { x[n] = xe; f[n] = fe; } else { x[n] = xr; f[n] = fr; } }
++                else if (fr < f[n - 1]) { x[n] = xr; f[n] = fr; }
++                else
++                {
++                    double[] xc = P(fr < f[n] ? -0.5 : 0.5); double fc = Score(xc);
++                    if (fc < Math.Min(fr, f[n])) { x[n] = xc; f[n] = fc; }
++                    else for (int i = 1; i <= n; i++) { for (int j = 0; j < n; j++) x[i][j] = x[0][j] + 0.5 * (x[i][j] - x[0][j]); f[i] = Score(x[i]); }
++                }
++            }
++            Array.Sort(f, x); fBest = f[0]; return x[0];
++        }
++    }
++}
+diff --git a/MechJeb2/MechJeb2.csproj b/MechJeb2/MechJeb2.csproj
+index f4e45b9..c4dc3c2 100644
+--- a/MechJeb2/MechJeb2.csproj
++++ b/MechJeb2/MechJeb2.csproj
+@@ -49,6 +49,7 @@
+         <Compile Include="AttitudeControllers\MJAttitudeController.cs"/>
+         <Compile Include="AttitudeControllers\KosPIDLoop.cs"/>
+         <Compile Include="AttitudeControllers\TorquePI.cs"/>
++        <Compile Include="AscentOptimizer\AscentSim.cs"/>
+         <Compile Include="AutopilotModule.cs"/>
+         <Compile Include="CachedLocalizer.cs"/>
+         <Compile Include="CelestialBodyExtensions.cs"/>
+@@ -103,6 +104,7 @@
+         <Compile Include="MechJebModuleAscentClassicAutopilot.cs"/>
+         <Compile Include="MechJebModuleAscentClassicPathMenu.cs"/>
+         <Compile Include="MechJebModuleAscentMenu.cs"/>
++        <Compile Include="MechJebModuleAscentOptimizer.cs"/>
+         <Compile Include="MechJebModuleAscentPVGAutopilot.cs"/>
+         <Compile Include="MechJebModuleAscentPVGSettingsMenu.cs"/>
+         <Compile Include="MechJebModuleAscentSettings.cs"/>
+diff --git a/MechJeb2/MechJebCore.cs b/MechJeb2/MechJebCore.cs
+index 229a462..6a37ced 100644
+--- a/MechJeb2/MechJebCore.cs
++++ b/MechJeb2/MechJebCore.cs
+@@ -182,6 +182,10 @@ private void EngageSmartASSOrbitalControl(MechJebModuleSmartASS.Target smartassT
+             }
+         }
+ 
++        [KSPAction("#MechJeb_AscentOpt_Action")] //Optimize ascent
++        public void OnOptimizeAscentAction(KSPActionParam param) =>
++            vessel.GetMasterMechJeb()?.GetComputerModule<MechJebModuleAscentOptimizer>()?.Begin();
++
+         [KSPAction("#MechJeb_PANIC")] //PANIC!
+         public void OnPanicAction(KSPActionParam param)
+         {
+diff --git a/MechJeb2/MechJebModuleAscentMenu.cs b/MechJeb2/MechJebModuleAscentMenu.cs
+index 91de17e..cf2c2d7 100644
+--- a/MechJeb2/MechJebModuleAscentMenu.cs
++++ b/MechJeb2/MechJebModuleAscentMenu.cs
+@@ -51,6 +51,7 @@ private bool _launchingToLan
+ 
+         private MechJebModuleAscentBaseAutopilot   _autopilot       => Core.Ascent;
+         private MechJebModuleAscentSettings        _ascentSettings  => Core.AscentSettings;
++        private MechJebModuleAscentOptimizer       _optimizer       => Core.GetComputerModule<MechJebModuleAscentOptimizer>();
+         private MechJebModuleAscentClassicPathMenu _classicPathMenu => Core.GetComputerModule<MechJebModuleAscentClassicPathMenu>();
+         private MechJebModuleAscentPVGSettingsMenu _pvgSettingsMenu => Core.GetComputerModule<MechJebModuleAscentPVGSettingsMenu>();
+         private MechJebModuleAscentSettingsMenu    _settingsMenu    => Core.GetComputerModule<MechJebModuleAscentSettingsMenu>();
+@@ -433,6 +434,8 @@ protected override void WindowGUI(int windowID)
+                 _classicPathMenu.Enabled =
+                     GUILayout.Toggle(_classicPathMenu.Enabled, CachedLocalizer.Instance.MechJebAscentCheckbox10); //Edit ascent path
+ 
++            _optimizer.DrawGUI();
++
+             RefreshRateGUI();
+ 
+             GUILayout.EndVertical();
+diff --git a/MechJeb2/MechJebModuleAscentOptimizer.cs b/MechJeb2/MechJebModuleAscentOptimizer.cs
+new file mode 100644
+index 0000000..e9b3fee
+--- /dev/null
++++ b/MechJeb2/MechJebModuleAscentOptimizer.cs
+@@ -0,0 +1,380 @@
++﻿using System;
++using System.Collections.Generic;
++using System.Globalization;
++using System.IO;
++using System.Linq;
++using System.Reflection;
++using System.Text;
++using System.Threading;
++using System.Threading.Tasks;
++using KSP.Localization;
++using MechJebLib.FuelFlowSimulation;
++using MuMech.AscentOptimization;
++using UnityEngine;
++
++namespace MuMech
++{
++    // 上升参数优化：在发射台上读取分级、气动（FAR 或原版）和大气，后台线程搜索最省 Δv 的上升参数，再写回上升设置。
++    // 界面是上升窗口里的一栏（DrawGUI）；也可以用动作组“优化上升参数”触发。
++    public class MechJebModuleAscentOptimizer : ComputerModule
++    {
++        private const string Tag = "[MechJeb2 AscentOptimizer] ";
++        private const float StatsDelay = 1; // 请求分级统计后等结果的时间，s
++        private const float StatsTimeout = 10;
++
++        [Persistent(pass = (int)(Pass.TYPE | Pass.GLOBAL))]
++        public readonly EditableDoubleMult MaxQ = new EditableDoubleMult(40000, 1000);
++
++        private static MethodInfo _farForces;
++        private static bool       _farChecked;
++
++        private Task<Result>            _task;
++        private Optimizer               _opt;
++        private CancellationTokenSource _cts;
++        private Result                  _best, _before;
++        private Problem                 _problem;
++        private float                   _requestedAt = -1; // >= 0：正在等分级统计
++        private string                  _status      = "";
++
++        public bool   Busy   => _task != null || _requestedAt >= 0;
++        public string Status => _status;
++
++        public MechJebModuleAscentOptimizer(MechJebCore core) : base(core)
++        {
++            Enabled = true;
++        }
++
++        public override void OnDestroy() => _cts?.Cancel();
++
++        private static string L(string key, params object[] args) => Localizer.Format("#MechJeb_AscentOpt_" + key, args);
++
++        private static string F(double v, string f = "F1") => v.ToString(f, CultureInfo.InvariantCulture);
++
++        private void Say(string s)
++        {
++            _status = s;
++            Debug.Log(Tag + s);
++        }
++
++        // ---------- 取数据 ----------
++        private static MethodInfo FarForces()
++        {
++            if (_farChecked) return _farForces;
++            _farChecked = true;
++            Type t = AssemblyLoader.loadedAssemblies.Select(a => a.assembly.GetType("FerramAerospaceResearch.FARAPI", false)).FirstOrDefault(x => x != null);
++            _farForces = t?.GetMethod("CalculateVesselAeroForces", BindingFlags.Public | BindingFlags.Static, null,
++                new[] { typeof(Vessel), typeof(Vector3).MakeByRefType(), typeof(Vector3).MakeByRefType(), typeof(Vector3), typeof(double) }, null);
++            Debug.Log(Tag + (_farForces != null ? "aerodynamics: FAR" : "aerodynamics: stock"));
++            return _farForces;
++        }
++
++        private static BodyModel ReadBody(CelestialBody b)
++        {
++            const int n = 500; double top = b.atmosphere ? b.atmosphereDepth : 1000;
++            var m = new BodyModel { Radius = b.Radius, Mu = b.gravParameter, Omega = 2 * Math.PI / b.rotationPeriod, AtmTop = b.atmosphere ? top : 0, Step = top / (n - 1) };
++            if (!b.atmosphere) return m;
++            m.Rho = new double[n]; m.Pressure = new double[n]; m.Sound = new double[n];
++            for (int i = 0; i < n; i++)
++            {
++                double h = i * m.Step, p = b.GetPressure(h), rho = b.GetDensity(p, b.GetTemperature(h));
++                m.Pressure[i] = p * 1000; m.Rho[i] = rho; m.Sound[i] = Math.Max(100, b.GetSpeedOfSound(p, rho));
++            }
++            return m;
++        }
++
++        private static AeroTable ReadAero(Vessel v, BodyModel body)
++        {
++            double[] mach = { 0.3, 0.7, 0.9, 1.05, 1.2, 1.6, 2.2, 3, 5, 8, 12 }, deg = { 0, 2, 5, 10, 20, 45 };
++            double[] alt = { 0.01, 0.04, 0.06, 0.07, 0.08, 0.1, 0.13, 0.18, 0.27, 0.36, 0.42 };   // 各马赫数对应的典型高度（占大气高度的比例）
++            var t = new AeroTable { Mach = mach, AoA = deg.Select(d => d * Math.PI / 180).ToArray(), CdA = new double[mach.Length, deg.Length], ClA = new double[mach.Length, deg.Length] };
++            MethodInfo far = FarForces(); Transform tr = v.ReferenceTransform;
++            Vector3 fwd = tr.up, side = tr.right, side2 = tr.forward;
++            ReentrySimulation.SimCurves curves = null; SimulatedVessel sim = null;
++            if (far == null) { curves = ReentrySimulation.SimCurves.Borrow(v.mainBody); sim = SimulatedVessel.Borrow(v, curves, Planetarium.GetUniversalTime(), 9999); }
++            for (int i = 0; i < mach.Length; i++)
++            {
++                double h = alt[i] * body.AtmTop; body.Atmosphere(h, out double rho, out _, out double a);
++                double speed = mach[i] * a, q = 0.5 * rho * speed * speed;
++                for (int j = 0; j < deg.Length; j++)
++                {
++                    double cd = 0, cl = 0;
++                    foreach (Vector3 s in new[] { side, -side, side2, -side2 })
++                    {
++                        float r = (float)t.AoA[j]; Vector3 dir = fwd * Mathf.Cos(r) + s * Mathf.Sin(r); Vector3 f;
++                        if (far != null)
++                        {
++                            object[] arg = { v, null, null, dir * (float)speed, h }; far.Invoke(null, arg); f = (Vector3)arg[1];
++                        }
++                        else
++                        {
++                            Vector3d local = v.transform.InverseTransformDirection(dir) * (float)speed;
++                            Vector3d d = sim.Drag(local, q / 1000, (float)mach[i]) + sim.Lift(local, (float)(q / 1000), (float)mach[i]);
++                            f = v.transform.TransformDirection(d);
++                        }
++                        cd += -Vector3.Dot(f, dir) * 1000 / q / 4;
++                        Vector3 perp = (fwd - dir * Vector3.Dot(fwd, dir)); if (j > 0) cl += Vector3.Dot(f, perp.normalized) * 1000 / q / 4;
++                    }
++                    t.CdA[i, j] = Math.Max(0.01, cd); t.ClA[i, j] = cl;
++                }
++            }
++            sim?.Release(); curves?.Release();
++            return t;
++        }
++
++        private static List<StageSeg> ReadStages(MechJebCore core, MechJebModuleAscentSettings set)
++        {
++            MechJebModuleStageStats ss = core.GetComputerModule<MechJebModuleStageStats>();
++            List<FuelStats> vac = ss.VacStats.Where(Useful).OrderByDescending(s => s.StartMass).ToList(), atm = ss.AtmoStats.Where(Useful).OrderByDescending(s => s.StartMass).ToList();
++            var list = new List<StageSeg>();
++            foreach (FuelStats s in vac)
++            {
++                if (set.AscentType == AscentType.PVG && set.LastStage.Val >= 0 && s.KSPStage < set.LastStage.Val) continue;
++                int k = vac.Where(o => o.KSPStage == s.KSPStage).ToList().FindIndex(o => o.StartMass == s.StartMass);
++                List<FuelStats> same = atm.Where(o => o.KSPStage == s.KSPStage).ToList();
++                double pad = same.Count > 0 ? same[Math.Min(Math.Max(k, 0), same.Count - 1)].Thrust : s.Thrust * 0.85;
++                list.Add(new StageSeg { KspStage = s.KSPStage, StartMass = s.StartMass * 1000, EndMass = s.EndMass * 1000, ThrustVac = s.Thrust * 1000, ThrustPad = pad * 1000, IspVac = s.Isp });
++            }
++            return list;
++
++            bool Useful(FuelStats s) => s.Thrust > 0 && s.Isp > 0 && s.StartMass - s.EndMass > 1e-4 * s.StartMass;
++        }
++
++        private static double[] CurrentParams(MechJebModuleAscentSettings s, Mode m) => m == Mode.Classic
++            ? s.AutoPath
++                ? new[] { s.AutoTurnStartVelocity, s.AutoTurnEndAltitude, s.TurnEndAngle.Val, s.TurnShapeExponent.Val }
++                : new[] { s.TurnStartVelocity.Val, s.TurnEndAltitude.Val, s.TurnEndAngle.Val, s.TurnShapeExponent.Val }
++            : new[] { s.PitchStartVelocity.Val, s.PitchRate.Val };
++
++        // ---------- 计算 ----------
++        // 先请求一次分级统计，OnUpdate 里等它算完再开始
++        public void Begin()
++        {
++            if (Busy) return;
++            if (!Vessel.LandedOrSplashed)
++            {
++                Say(L("NotLanded"));
++                return;
++            }
++
++            Core.StageStats.RequestUpdate();
++            _requestedAt = Time.realtimeSinceStartup;
++            _status      = L("Reading");
++        }
++
++        public void Cancel()
++        {
++            _cts?.Cancel();
++            if (_requestedAt < 0) return;
++            _requestedAt = -1;
++            Say(L("Canceled"));
++        }
++
++        private void Start()
++        {
++            MechJebModuleAscentSettings set    = Core.AscentSettings;
++            List<StageSeg>              stages = ReadStages(Core, set);
++            float                       waited = Time.realtimeSinceStartup - _requestedAt;
++            if (waited < StatsDelay) return;
++            if (stages.Count == 0)
++            {
++                if (waited < StatsTimeout)
++                {
++                    Core.StageStats.RequestUpdate();
++                    return;
++                }
++
++                _requestedAt = -1;
++                Say(L("NoStages"));
++                return;
++            }
++
++            _requestedAt = -1;
++            BodyModel body = ReadBody(MainBody);
++            double    pe   = set.DesiredOrbitAltitude.Val;
++            Mode      mode = set.AscentType == AscentType.PVG ? Mode.Pvg : Mode.Classic;
++            double    inc  = Math.Max(Math.Abs(Vessel.latitude), Math.Abs(set.DesiredInclination.Val)) * Math.PI / 180;
++            if (Math.Abs(set.DesiredInclination.Val) > 90) inc = set.DesiredInclination.Val * Math.PI / 180;
++            _problem = new Problem
++            {
++                Mode        = mode,
++                Body        = body,
++                Aero        = ReadAero(Vessel, body),
++                Stages      = stages,
++                PadPressure = Vessel.staticPressurekPa * 1000,
++                PadAltitude = Math.Max(0, Vessel.altitude),
++                TargetPe    = pe,
++                TargetAp    = mode == Mode.Pvg ? Math.Max(pe, set.DesiredApoapsis.Val) : pe,
++                Inclination = inc,
++                MaxQ        = MaxQ.Val > 0 ? MaxQ.Val : 40000,
++                LimitQa     = mode == Mode.Pvg, // 上升窗口对 PVG 强制开启、对经典模式强制关闭
++                QaLimit     = set.LimitQa.Val,
++                LimitAoA    = set.LimitAoA,
++                MaxAoA      = set.MaxAoA.Val * Math.PI / 180,
++                AoAFadeQ    = set.AOALimitFadeoutPressure.Val,
++                PvgQTrigger = set.DynamicPressureTrigger.Val
++            };
++            LogProblem();
++            _best   = null;
++            _cts    = new CancellationTokenSource();
++            _opt    = new Optimizer(_problem) { Cancel = _cts.Token };
++            _before = _opt.Evaluate(CurrentParams(set, mode));
++            Optimizer o = _opt;
++            _task   = Task.Run(() => o.Solve());
++            _status = "";
++        }
++
++        public override void OnUpdate()
++        {
++            if (_requestedAt >= 0)
++            {
++                try
++                {
++                    Start();
++                }
++                catch (Exception e)
++                {
++                    _requestedAt = -1;
++                    Debug.LogException(e);
++                    Say(L("Error"));
++                }
++
++                return;
++            }
++
++            if (_task == null || !_task.IsCompleted) return;
++
++            Task<Result> t = _task;
++            _task = null;
++            if (t.IsCanceled)
++            {
++                Say(L("Canceled"));
++                return;
++            }
++
++            if (t.IsFaulted)
++            {
++                Debug.LogException(t.Exception);
++                Say(L("Error"));
++                return;
++            }
++
++            _best = t.Result;
++            WriteTrace();
++            if (!_best.Ok)
++            {
++                Say(L("NoSolution", L("Fail_" + _best.Why)));
++                return;
++            }
++
++            // 计算期间换了模式或已经起飞就只显示结果，不改设置
++            if (ResultMatchesSettings && Vessel.LandedOrSplashed)
++            {
++                Apply();
++                Say(L("Applied", F(_best.DvUsed, "F0"), F(_best.DvLeft, "F0")));
++            }
++            else
++                Say(L("NotApplied"));
++        }
++
++        private bool ResultMatchesSettings => _problem.Mode == Mode.Pvg == (Core.AscentSettings.AscentType == AscentType.PVG);
++
++        private void Apply()
++        {
++            MechJebModuleAscentSettings s = Core.AscentSettings;
++            double[]                    x = _best.X;
++            if (_problem.Mode == Mode.Classic)
++            {
++                s.AutoPath              = false;
++                s.TurnStartAltitude.Val = Math.Round(0.05 * _problem.Body.AtmTop);
++                s.TurnStartVelocity.Val = Math.Round(x[0], 1);
++                s.TurnEndAltitude.Val   = Math.Round(x[1] / 100) * 100;
++                s.TurnEndAngle.Val      = Math.Round(x[2], 2);
++                s.TurnShapeExponent.Val = Math.Round(x[3], 4);
++            }
++            else
++            {
++                s.PitchStartVelocity.Val = Math.Round(x[0], 1);
++                s.PitchRate.Val          = Math.Round(x[1], 3);
++            }
++
++            s.Dirty = true;
++        }
++
++        // ---------- 日志 ----------
++
++        private void LogProblem()
++        {
++            var b = new StringBuilder(Tag + "input " + Vessel.vesselName + " mode=" + _problem.Mode + " target=" + F(_problem.TargetPe / 1000) + "x" + F(_problem.TargetAp / 1000) + "km inc=" + F(_problem.Inclination * 180 / Math.PI) + "\n");
++            foreach (StageSeg s in _problem.Stages) b.AppendLine($"  S{s.KspStage}: {F(s.StartMass / 1000, "F2")}->{F(s.EndMass / 1000, "F2")} t, vac {F(s.ThrustVac / 1000)} kN, pad {F(s.ThrustPad / 1000)} kN, Isp {F(s.IspVac)} s, dv {F(s.DvVac, "F0")}");
++            for (int i = 0; i < _problem.Aero.Mach.Length; i++) b.AppendLine($"  M{F(_problem.Aero.Mach[i], "F2")}: CdA(0°)={F(_problem.Aero.CdA[i, 0], "F2")} CdA(5°)={F(_problem.Aero.CdA[i, 2], "F2")} ClA(5°)={F(_problem.Aero.ClA[i, 2], "F2")} m²");
++            Debug.Log(b.ToString());
++        }
++
++        private void WriteTrace()
++        {
++            try
++            {
++                Debug.Log(Tag + "result " + Describe(_best) + "\n  before " + Describe(_before) + "\n  evals " + _opt.Evals);
++                if (_best.Trace == null) return;
++                string path = MuUtils.GetCfgPath("ascent_optimizer_profile.csv");
++                Directory.CreateDirectory(Path.GetDirectoryName(path));
++                File.WriteAllLines(path, new[] { "t_s,alt_m,orbital_speed,pitch_deg,q_Pa,aoa_deg,mass_kg,downrange_m" }
++                    .Concat(_best.Trace.Select(s => string.Join(",", new[] { s.T, s.H, s.Speed, s.Pitch, s.Q, s.AoA, s.Mass, s.Downrange }.Select(n => F(n, "F2"))))));
++            }
++            catch (Exception e) { Debug.LogException(e); }
++        }
++
++        private string Describe(Result r) => r == null ? "-" : $"x=[{string.Join(", ", r.X.Select(n => F(n, "F3")))}] ok={r.Ok} {r.Why} dv={F(r.DvUsed, "F0")} left={F(r.DvLeft, "F0")} gravity={F(r.GravityLoss, "F0")} drag={F(r.DragLoss, "F0")} steer={F(r.SteerLoss, "F0")} maxQ={F(r.MaxQ / 1000)}kPa@{F(r.MaxQAlt / 1000)}km t={F(r.Time, "F0")}s";
++
++        // ---------- 上升窗口里的一栏 ----------
++        public void DrawGUI()
++        {
++            GUILayout.BeginVertical(GUI.skin.box);
++            GUILayout.Label(L("Title"));
++            GuiUtils.SimpleTextBox(L("MaxQ"), MaxQ, "kPa", 40);
++            if (Busy)
++            {
++                if (GUILayout.Button(L("Cancel", _task == null ? "0" : F(_opt.Progress * 100, "F0")))) Cancel();
++            }
++            else if (GUILayout.Button(L("Run"))) Begin();
++
++            if (_status.Length > 0) GUILayout.Label(_status);
++
++            if (!Busy && _best != null && _best.Ok && ResultMatchesSettings) DrawComparison();
++            GUILayout.EndVertical();
++        }
++
++        private void DrawComparison()
++        {
++            Row("", L("Before"), L("Best"));
++            if (_problem.Mode == Mode.Classic)
++            {
++                ParamRow("TurnStartVelocity", 0, 1, "F1");
++                ParamRow("TurnEndAltitude", 1, 0.001, "F1");
++                ParamRow("TurnEndAngle", 2, 1, "F2");
++                ParamRow("TurnShape", 3, 100, "F1");
++            }
++            else
++            {
++                ParamRow("PitchStart", 0, 1, "F1");
++                ParamRow("PitchRate", 1, 1, "F3");
++            }
++
++            Row(L("DvUsed"), _before.Ok ? F(_before.DvUsed, "F0") : L("Fails"), F(_best.DvUsed, "F0"));
++            Row(L("DragLoss"), F(_before.DragLoss, "F0"), F(_best.DragLoss, "F0"));
++            Row(L("PeakQ"), F(_before.MaxQ / 1000), F(_best.MaxQ / 1000));
++        }
++
++        private void ParamRow(string key, int i, double scale, string format) =>
++            Row(L(key), F(_before.X[i] * scale, format), F(_best.X[i] * scale, format));
++
++        private static void Row(string a, string b, string c)
++        {
++            GUILayout.BeginHorizontal();
++            GUILayout.Label(a, GUILayout.ExpandWidth(true));
++            GUILayout.Label(b, GUILayout.Width(60));
++            GUILayout.Label(c, GUILayout.Width(60));
++            GUILayout.EndHorizontal();
++        }
++    }
++}
+-- 
+2.54.0.windows.1
+

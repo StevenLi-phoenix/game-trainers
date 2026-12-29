@@ -1,0 +1,1 @@
+{ "name": "tfctl bridge", "summary": "MCP/CLI bridge", "description": "MCP/CLI bridge", "authors": [{ "name": "tfctl", "role": "CREATOR" }], "tags": ["Script Mod"], "url": "" }

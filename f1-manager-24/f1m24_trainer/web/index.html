@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>F1M24 修改器</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<aside>
+  <h1>F1M24 <span>修改器</span></h1>
+  <div id="saves"></div>
+  <button id="reload" class="ghost">重新读取存档列表</button>
+  <button id="launch" hidden>启动游戏</button>
+</aside>
+<main>
+  <header id="top"></header>
+  <nav id="tabs" role="tablist"></nav>
+  <section id="view" tabindex="-1"></section>
+</main>
+<footer id="bar" hidden>
+  <div id="pending"></div>
+  <button id="undo" class="ghost" title="Ctrl+Z">撤销一步</button>
+  <button id="discard" class="ghost">全部放弃</button>
+  <button id="write" class="primary" title="Ctrl+S">写入存档</button>
+</footer>
+<div id="toast" role="status" aria-live="polite"></div>
+<dialog id="dlg"><form method="dialog"><h2></h2><div class="body"></div><menu></menu></form></dialog>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patch <patch@localhost>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: [PATCH] fix part inertia frame in SteeringManager.FindMoI
+
+---
+ CHANGELOG.md                       | 6 ++++++
+ src/kOS/Control/SteeringManager.cs | 5 ++++-
+ 2 files changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 6355133a..6d1c8035 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -1,5 +1,11 @@
+ # kOS Mod Changelog
+ 
++## Unreleased
++
++### Bug Fixes
++
++- Fixed cooked steering swapping the roll and yaw moment of inertia of each part, which made roll oscillate on long thin vessels
++
+ ## 1.6.0.1 - 2026-05-14
+ 
+ ### New Features
+diff --git a/src/kOS/Control/SteeringManager.cs b/src/kOS/Control/SteeringManager.cs
+index 3938b620..c9b57289 100644
+--- a/src/kOS/Control/SteeringManager.cs
++++ b/src/kOS/Control/SteeringManager.cs
+@@ -788,7 +788,10 @@ public Vector3 FindMoI()
+                 {
+                     KSPUtil.ToDiagonalMatrix2(part.rb.inertiaTensor, ref partTensor);
+ 
+-                    Quaternion rot = Quaternion.Inverse(vesselRotation) * part.transform.rotation * part.rb.inertiaTensorRotation;
++                    // Use the vesselTransform frame (y is the roll axis), the same one the part offsets below use
++                    // and the one the result is read in (x = pitch, y = roll, z = yaw). vesselRotation has z along
++                    // the roll axis, which would swap the roll and yaw inertia of each part.
++                    Quaternion rot = Quaternion.Inverse(vesselTransform.rotation) * part.transform.rotation * part.rb.inertiaTensorRotation;
+                     Quaternion inv = Quaternion.Inverse(rot);
+ 
+                     Matrix4x4 rotMatrix = Matrix4x4.TRS(Vector3.zero, rot, Vector3.one);
+-- 
+2.54.0.windows.1
+

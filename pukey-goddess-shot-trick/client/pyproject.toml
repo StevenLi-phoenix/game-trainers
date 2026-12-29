@@ -1,0 +1,14 @@
+[project]
+name = "pukey-ctl"
+version = "0.1.0"
+description = "酒鬼女神的酒诡（PUKEY GODDESS SHOT TRICK）的 CLI + MCP 操控器，通过 UE4SS 桥与游戏通信"
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.2,<2"]
+
+[project.scripts]
+pukey = "pukey_ctl.cli:main"
+pukey-mcp = "pukey_ctl.mcp_server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

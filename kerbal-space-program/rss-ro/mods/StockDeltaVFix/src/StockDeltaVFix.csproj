@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework><LangVersion>9</LangVersion><AssemblyName>StockDeltaVFix</AssemblyName><Version>0.2.2</Version>
+    <KspDir Condition="'$(KspDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program</KspDir>
+    <OutputPath>..\GameData\StockDeltaVFix\Plugins\</OutputPath><AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>none</DebugType><CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies><GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="$(KspDir)\KSP_x64_Data\Managed\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(KspDir)\KSP_x64_Data\Managed\Assembly-CSharp-firstpass.dll" Private="false" />
+    <Reference Include="$(KspDir)\KSP_x64_Data\Managed\UnityEngine*.dll" Private="false" />
+    <Reference Include="$(KspDir)\GameData\000_Harmony\0Harmony.dll" Private="false" />
+    <Reference Include="$(KspDir)\GameData\MechJeb2\Plugins\MechJeb*.dll" Private="false" />
+  </ItemGroup>
+</Project>

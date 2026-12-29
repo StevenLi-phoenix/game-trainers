@@ -1,0 +1,2 @@
+# Only dk2agent.policy needs this dependency.
+torch==2.9.1

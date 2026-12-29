@@ -1,0 +1,8 @@
+numpy
+pillow
+mss
+pywin32
+pytest
+# 只有 tools/dump_weapon_assets.py 需要：
+# UnityPy
+# TypeTreeGeneratorAPI

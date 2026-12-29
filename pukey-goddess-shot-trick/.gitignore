@@ -1,0 +1,9 @@
+decompiled/
+docs/wiki/
+logs/
+.cache/
+**/bin/
+**/obj/
+.venv/
+__pycache__/
+*.egg-info/

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework><LangVersion>9</LangVersion><AllowUnsafeBlocks>true</AllowUnsafeBlocks><AssemblyName>kOSNative</AssemblyName><Version>0.1.0</Version>
+    <KspDir Condition="'$(KspDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program</KspDir>
+    <OutputPath>..\GameData\kOSNative\Plugins\</OutputPath><AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>none</DebugType><CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies><GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="$(KspDir)\KSP_x64_Data\Managed\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(KspDir)\KSP_x64_Data\Managed\UnityEngine*.dll" Private="false" />
+    <Reference Include="$(KspDir)\GameData\kOS\Plugins\kOS.dll" Private="false" />
+    <Reference Include="$(KspDir)\GameData\kOS\Plugins\kOS.Safe.dll" Private="false" />
+  </ItemGroup>
+</Project>

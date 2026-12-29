@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework><LangVersion>9</LangVersion><AssemblyName>GameRemote</AssemblyName><Version>0.1.3</Version>
+    <KspDir Condition="'$(KspDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Kerbal Space Program</KspDir>
+    <OutputPath>..\GameData\GameRemote\Plugins\</OutputPath><AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <DebugType>none</DebugType><CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies><GenerateDependencyFile>false</GenerateDependencyFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="$(KspDir)\KSP_x64_Data\Managed\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(KspDir)\KSP_x64_Data\Managed\Assembly-CSharp-firstpass.dll" Private="false" />
+    <Reference Include="$(KspDir)\KSP_x64_Data\Managed\UnityEngine*.dll" Private="false" />
+  </ItemGroup>
+  <!-- 与 CameraRemote 共用的 HTTP、JSON、按名字查找，只留一份源码；两个 DLL 互不依赖 -->
+  <ItemGroup>
+    <Compile Include="..\..\CameraRemote\src\Server.cs" Link="Shared\Server.cs" />
+    <Compile Include="..\..\CameraRemote\src\Util.cs" Link="Shared\Util.cs" />
+    <Compile Include="..\..\CameraRemote\src\Clean.cs" Link="Shared\Clean.cs" />
+  </ItemGroup>
+</Project>

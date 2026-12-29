@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" role="img" aria-label="game-trainers：修改器、控制器、bot、存档工具">
+  <rect width="1200" height="320" fill="#14181f"/>
+  <g stroke="#232a35" stroke-width="1"><path d="M0 80H1200M0 160H1200M0 240H1200M240 0V320M480 0V320M720 0V320M960 0V320"/></g>
+  <g font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif">
+    <text x="72" y="142" font-size="68" font-weight="700" fill="#f2f4f8">game-trainers</text>
+    <text x="74" y="192" font-size="26" fill="#aab4c3">十一款单机游戏的工具存档 · offline only · as is</text>
+    <g font-size="22" fill="#14181f" font-weight="600">
+      <rect x="74" y="226" width="110" height="40" rx="8" fill="#ffb454"/><text x="96" y="254">修改器</text>
+      <rect x="200" y="226" width="176" height="40" rx="8" fill="#6cc5ff"/><text x="220" y="254">控制器 / MCP</text>
+      <rect x="392" y="226" width="82" height="40" rx="8" fill="#8ddf8a"/><text x="414" y="254">bot</text>
+      <rect x="490" y="226" width="132" height="40" rx="8" fill="#d6a8ff"/><text x="512" y="254">存档工具</text>
+    </g>
+  </g>
+  <g transform="translate(930 160)" fill="none" stroke="#6cc5ff" stroke-width="6" stroke-linecap="round">
+    <rect x="-120" y="-66" width="240" height="132" rx="66"/>
+    <path d="M-84 0H-32M-58 -26V26"/><circle cx="44" cy="16" r="11"/><circle cx="78" cy="-16" r="11"/>
+  </g>
+</svg>

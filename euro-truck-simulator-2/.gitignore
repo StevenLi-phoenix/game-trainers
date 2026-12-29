@@ -1,0 +1,20 @@
+# 生成数据、运行记录
+/data/
+/tmp/
+*.log
+*.csv
+*.jsonl
+
+# 插件构建产物
+plugin/build/
+*.dll
+*.obj
+*.lib
+*.exp
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+uv.lock

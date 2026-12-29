@@ -1,0 +1,13 @@
+[project]
+name = "f1m24-trainer"
+version = "0.4.2"
+description = "F1 Manager 2024 单机存档修改器"
+requires-python = ">=3.12,<3.14"  # 3.14 的 zlib-ng 压缩结果和游戏不同
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

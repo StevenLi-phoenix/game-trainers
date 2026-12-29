@@ -1,0 +1,9 @@
+// 示例范围：南纬,西经,北纬,东经 = 39.4,115.7,40.4,117.1（北京），改成自己的城市。数据 © OpenStreetMap contributors，ODbL
+[out:json][timeout:300];
+(
+  relation["type"="route"]["route"~"^(subway|light_rail|monorail|tram|train)$"](39.4,115.7,40.4,117.1);
+)->.r;
+(.r; rel(br.r)["type"="route_master"];)->.all;
+.all out body;
+way(r.r); out tags geom;
+node(r.r); out body;

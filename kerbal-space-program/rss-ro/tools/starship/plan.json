@@ -1,0 +1,41 @@
+{
+ "payload": 50,
+ "reserve": 780,
+ "vk": 60,
+ "kick": 6,
+ "early": 0.8,
+ "lead": 0,
+ "a": -0.15,
+ "b": 0.93,
+ "target": 200000,
+ "gmax": 35,
+ "hot": 2,
+ "bbpitch": 5,
+ "booster": {
+  "catch": 150,
+  "a13": 55,
+  "v3": 55,
+  "a3": 7,
+  "soft": 1.5,
+  "softz": 12,
+  "vend": 1.0,
+  "delay": 2.4
+ },
+ "bbshort": 500,
+ "kside": 24,
+ "finpct": 30,
+ "flapdep": 45,
+ "flipz": 900,
+ "entry": {
+  "kn": 520,
+  "ka": 45,
+  "knsub": 560,
+  "a0": 68,
+  "a1": 68,
+  "a2": 80,
+  "bank": 0,
+  "flipz": 900
+ },
+ "deorbitdv": 95,
+ "hoverz": 85
+}

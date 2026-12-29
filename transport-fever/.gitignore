@@ -1,0 +1,7 @@
+decompiled/
+ipc/
+client/tfctl/data/
+logs/
+.venv/
+__pycache__/
+*.pyc

@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+work/
+*.nimbyrails5
+*.pkl
+*.bin
+save/*.json

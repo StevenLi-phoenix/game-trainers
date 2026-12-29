@@ -1,0 +1,14 @@
+[project]
+name = "lobotomy-ctl"
+version = "0.1.0"
+description = "CLI + MCP controller for Lobotomy Corporation (talks to the LobotomyController BepInEx plugin)"
+requires-python = ">=3.10"
+dependencies = ["mcp>=1.2,<2"]
+
+[project.scripts]
+lcctl = "lobotomy_ctl.cli:main"
+lcctl-mcp = "lobotomy_ctl.mcp_server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

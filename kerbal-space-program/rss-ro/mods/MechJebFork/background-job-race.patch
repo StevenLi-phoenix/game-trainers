@@ -1,0 +1,48 @@
+diff --git a/MechJebLib/Utils/BackgroundJob.cs b/MechJebLib/Utils/BackgroundJob.cs
+index 3831a2d..8143145 100644
+--- a/MechJebLib/Utils/BackgroundJob.cs
++++ b/MechJebLib/Utils/BackgroundJob.cs
+@@ -10,7 +10,7 @@ namespace MechJebLib.Utils
+     //  - timeout
+     public abstract class BackgroundJob<T>
+     {
+-        private Task<T>? _task;
++        private volatile Task<T>? _task;
+         public  T        Result = default!;
+         public  bool     ResultReady;
+ 
+@@ -26,13 +26,9 @@ public BackgroundJob()
+ 
+         public void Cancel() => throw new NotImplementedException();
+ 
+-        public bool IsRunning()
+-        {
+-            if (_task is null)
+-                return false;
+-
+-            return _task.IsCompleted == false;
+-        }
++        // The callbacks below clear _task last, so a job counts as running until its result has been published.
++        // Checking Task.IsCompleted instead would let a new job start while the old callback is still pending.
++        public bool IsRunning() => !(_task is null);
+ 
+         protected virtual void OnTaskCompleted(Task<T> task)
+         {
+@@ -65,10 +61,13 @@ public void RunSync(object? o)
+         public void StartJob(object? o)
+         {
+             ResultReady = false;
+-            _task       = Task.Factory.StartNew(_executeDelegate, o, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
+-            _task.ContinueWith(_onTaskCompletedDelegate, TaskContinuationOptions.OnlyOnRanToCompletion);
+-            _task.ContinueWith(_onTaskFaultedDelegate, TaskContinuationOptions.OnlyOnFaulted);
+-            _task.ContinueWith(_onTaskCancelledDelegate, TaskContinuationOptions.OnlyOnCanceled);
++
++            // Use a local: a fast job can finish and clear _task between these calls.
++            Task<T> task = Task.Factory.StartNew(_executeDelegate, o, CancellationToken.None, TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
++            _task = task;
++            task.ContinueWith(_onTaskCompletedDelegate, TaskContinuationOptions.OnlyOnRanToCompletion);
++            task.ContinueWith(_onTaskFaultedDelegate, TaskContinuationOptions.OnlyOnFaulted);
++            task.ContinueWith(_onTaskCancelledDelegate, TaskContinuationOptions.OnlyOnCanceled);
+         }
+     }
+ }

@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: patch <patch@localhost>
+Date: Thu, 1 Jan 2026 00:00:00 +0000
+Subject: [PATCH] add read-only part temperature suffixes
+
+---
+ src/kOS/Suffixed/Part/PartValue.cs | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/src/kOS/Suffixed/Part/PartValue.cs b/src/kOS/Suffixed/Part/PartValue.cs
+index 7d3b6a78..d6b7d52d 100644
+--- a/src/kOS/Suffixed/Part/PartValue.cs
++++ b/src/kOS/Suffixed/Part/PartValue.cs
+@@ -70,6 +70,11 @@ private void PartInitializeSuffixes()
+             AddSuffix("DRYMASS", new Suffix<ScalarValue>(() => Part.GetDryMass(), "The Part's mass when empty"));
+             AddSuffix("MASS", new Suffix<ScalarValue>(() => Part.CalculateCurrentMass(), "The Part's current mass"));
+             AddSuffix("WETMASS", new Suffix<ScalarValue>(() => Part.GetWetMass(), "The Part's mass when full"));
++            AddSuffix("TEMPERATURE", new Suffix<ScalarValue>(() => Part.temperature, "Internal temperature in Kelvin"));
++            AddSuffix("MAXTEMPERATURE", new Suffix<ScalarValue>(() => Part.maxTemp, "Internal temperature in Kelvin at which the part explodes"));
++            AddSuffix("SKINTEMPERATURE", new Suffix<ScalarValue>(() => Part.skinTemperature, "Skin temperature in Kelvin"));
++            AddSuffix("SKINMAXTEMPERATURE", new Suffix<ScalarValue>(() => Part.skinMaxTemp, "Skin temperature in Kelvin at which the part explodes"));
++            AddSuffix("CONVECTIONFLUX", new Suffix<ScalarValue>(() => Part.thermalConvectionFlux, "Convective heat flux into the part in kW"));
+             AddSuffix("HASPHYSICS", new Suffix<BooleanValue>(() => Part.HasPhysics(), "Is this a strange 'massless' part"));
+             AddSuffix("SYMMETRYCOUNT", new Suffix<ScalarIntValue>(() => Part.symmetryCounterparts.Count + 1));
+             AddSuffix("SYMMETRYTYPE", new Suffix<ScalarIntValue>(() => (int)Part.symMethod));
+-- 
+2.54.0.windows.1
+

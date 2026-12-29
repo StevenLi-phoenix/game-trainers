@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 构建产物
+mod/HowToFishBot/bin/
+mod/HowToFishBot/obj/
+
+# 运行时数据、存档备份、日志、截图
+logs/
+backups/
+runtime/
+tools/state/
+*.log
+*.png
+*.reg
+
+# 从游戏场景采样生成的导航网格和船坞模型（由脚本自动重建）
+data/boat/
+data/nav/*.npz

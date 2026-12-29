@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+.pytest_cache/
+backups/
+logs/
+*.sav
+*.db
+*.pak
+*.ucas
+*.utoc

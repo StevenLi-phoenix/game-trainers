@@ -1,0 +1,99 @@
+--- a/src/state.lua
++++ b/src/state.lua
+@@ -427,6 +427,8 @@
+     edition = get_card_edition(card),
+     seal = card.seal,
+     debuffed = card.debuff or nil,
++    -- The Pillar: debuffs cards already played this ante
++    played_this_ante = card.ability and card.ability.played_this_ante or nil,
+     -- Cerulean Bell keeps this card highlighted; every play and discard must include it.
+     forced_selection = card.ability and card.ability.forced_selection or nil,
+     stickers = get_card_stickers(card),
+@@ -1025,6 +1027,79 @@
+   return levels
+ end
+ 
++-- Raw run state the game itself tracks (blind runtime state, per-round joker targets,
++-- usage counters), so a client simulator can mirror the rules without guessing.
++local function snapshot_engine()
++  local g = G and G.GAME
++  if not g then return nil end
++  local e = {}
++  local cr = g.current_round
++  if cr then
++    e.current_round = {
++      idol_card = cr.idol_card and { suit = cr.idol_card.suit, rank = cr.idol_card.rank, id = cr.idol_card.id } or nil,
++      mail_card = cr.mail_card and { rank = cr.mail_card.rank, id = cr.mail_card.id } or nil,
++      ancient_card = cr.ancient_card and { suit = cr.ancient_card.suit } or nil,
++      castle_card = cr.castle_card and { suit = cr.castle_card.suit } or nil,
++      most_played_poker_hand = cr.most_played_poker_hand,
++    }
++  end
++  local b = g.blind
++  if b and b.name and b.name ~= '' then
++    local used = {}
++    for k, v in pairs(b.hands or {}) do if v then used[#used + 1] = k end end
++    e.blind = {
++      key = b.config and b.config.blind and b.config.blind.key or nil,
++      boss = b.boss and true or false,
++      disabled = b.disabled and true or false,
++      triggered = b.triggered and true or false,
++      only_hand = b.only_hand or nil,
++      hands_used = used,
++      discards_sub = b.discards_sub,
++      hands_sub = b.hands_sub,
++      chips = b.chips,
++      mult = b.mult,
++    }
++  end
++  local hands = {}
++  for name, h in pairs(g.hands or {}) do
++    if type(h) == 'table' then hands[name] = { played = h.played, played_this_round = h.played_this_round } end
++  end
++  e.hands = hands
++  local u = g.consumeable_usage_total or {}
++  e.consumable_usage_total = { tarot = u.tarot, planet = u.planet, spectral = u.spectral,
++    tarot_planet = u.tarot_planet, all = u.all }
++  e.last_tarot_planet = g.last_tarot_planet
++  e.probabilities_normal = g.probabilities and g.probabilities.normal
++  e.unused_discards = g.unused_discards
++  e.starting_deck_size = g.starting_deck_size
++  local pf = {}
++  for k, v in pairs(g.pool_flags or {}) do if v then pf[#pf + 1] = k end end
++  e.pool_flags = pf
++  e.round = g.round
++  e.hands_played = g.hands_played
++  e.skips = g.skips
++  e.interest_cap = g.interest_cap
++  e.interest_amount = g.interest_amount
++  e.discount_percent = g.discount_percent
++  e.inflation = g.inflation
++  local uv = {}
++  for k, v in pairs(g.used_vouchers or {}) do if v then uv[#uv + 1] = k end end
++  e.used_vouchers = uv
++  e.seeded = g.seeded and true or false
++  e.challenge = g.challenge
++  -- the profile's record for this deck: lets a client confirm a win was counted
++  local prof = G.PROFILES and G.SETTINGS and G.PROFILES[G.SETTINGS.profile]
++  local dk = g.selected_back and g.selected_back.effect and g.selected_back.effect.center and g.selected_back.effect.center.key
++  local du = prof and dk and prof.deck_usage and prof.deck_usage[dk]
++  if du then
++    local w, l = {}, {}
++    for k, v in pairs(du.wins or {}) do w[tostring(k)] = v end
++    for k, v in pairs(du.losses or {}) do l[tostring(k)] = v end
++    e.deck_wins, e.deck_losses = w, l
++  end
++  return e
++end
++
+ local function snapshot()
+   if not G then return nil end
+ 
+@@ -1058,6 +1133,7 @@
+   end
+ 
+   payload.round = snapshot_round()
++  payload.engine = snapshot_engine()
+ 
+   payload.hand_size = G.hand and G.hand.config and G.hand.config.card_limit
+   payload.joker_slots = G.jokers and G.jokers.config and G.jokers.config.card_limit

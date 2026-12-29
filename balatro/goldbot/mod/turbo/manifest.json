@@ -1,0 +1,10 @@
+{
+  "id": "turbo",
+  "name": "Turbo",
+  "author": ["goldbot"],
+  "description": "Fast-forwards the game: runs several game updates per frame, raises game speed, mutes sounds. F6 toggles.",
+  "prefix": "turbo",
+  "main_file": "main.lua",
+  "version": "0.1.0",
+  "priority": 100
+}

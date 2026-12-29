@@ -1,0 +1,27 @@
+# 编译产物
+bin/
+obj/
+*.dll
+*.pdb
+*.exe
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# 日志和运行记录
+*.log
+run/
+run[0-9]*/
+
+# 从自己的游戏或第三方 mod 生成、下载的内容
+stock-eve/design/parts.json
+stock-eve/design/scan2_base.json
+rss-ro/mods/StarshipPlumes/GameData/StarshipPlumes/Templates.cfg
+rss-ro/tools/starship/ref/
+*.craft
+*.dds
+*.sfs
+*.png
+*.jpg
