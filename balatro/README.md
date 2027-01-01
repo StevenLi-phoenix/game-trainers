@@ -31,10 +31,8 @@ goldbot 没有赢下金注：真实游戏 79 局全负，模拟器里约 200 局
 
 `--llm deepseek` 是可选项，会调用按量计费的 API；默认只用规则。`hand: "search"` 配置还需要 laya-balatro 里的 `laya_player/search.py`。
 
-## 许可与致谢
+## 许可
 
 - 自己写的内容用 [MIT](../LICENSE)，以下除外。
 - `laya_player/`：取自 [laya-balatro](https://github.com/StevenLi-phoenix/laya-balatro)（MIT），许可在同目录。
 - `goldbot/mod/balatro-agent-engine-state.patch`：对 [balatro-agent](https://github.com/Arcadi4/balatro-agent)（MIT，4rcadia）的修改，原许可在同目录。
-- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
-- 代码与文档：大部分由 Claude Opus 5.5 编写。整理和经验文档：Claude Opus 5.6。

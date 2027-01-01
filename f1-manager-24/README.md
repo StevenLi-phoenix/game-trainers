@@ -55,9 +55,7 @@ Steam 里右键游戏 → 属性 → 启动选项，填：
 
 存档外壳布局、士气各表的联动关系和“用触发器持续生效”的思路参考了 [IUrreta/DatabaseEditor](https://github.com/IUrreta/DatabaseEditor)（GPL-3.0，commit `dd3a0c7`），代码为独立实现。
 
-## 许可与致谢
+## 许可
 
 - 自己写的内容用 [MIT](../LICENSE)，没有收录第三方代码。
 - 参考了 [IUrreta/DatabaseEditor](https://github.com/IUrreta/DatabaseEditor)（GPL-3.0）的思路，代码为独立实现，详见“开发”一节。
-- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
-- 代码与文档：大部分由 Claude Opus 5.6 编写。整理和经验文档：Claude Opus 5.6。

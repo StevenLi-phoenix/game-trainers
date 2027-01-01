@@ -141,11 +141,9 @@ python client/tests/test_logic.py
 uv run --with luaparser python tools/luacheck.py
 ```
 
-## 许可与致谢
+## 许可
 
 - 自己写的内容用 [MIT](../LICENSE)，没有收录第三方代码。
-- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
-- 代码与文档：大部分由 AI 编程助手编写，提交记录没有写明型号。整理和经验文档：Claude Opus 5.6。
 - [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS) v4.0.0，MIT，安装时从官方下载。
 - [CUE4Parse](https://github.com/FabianFG/CUE4Parse)，Apache-2.0，由 NuGet 获取。
 - [mcp](https://github.com/modelcontextprotocol/python-sdk)；分析工具另用 capstone、pefile、luaparser。

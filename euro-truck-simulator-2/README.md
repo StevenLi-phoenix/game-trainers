@@ -170,10 +170,8 @@ S1–S5、S7、S12、S13 的地点来自地图；S6、S8–S11 的地点围绕�
 - 依赖录制数据或整张地图的测试，以及一次性分析脚本。
 - `ppd_spawns.json` 和 `ppd_triggers.json` 的生成脚本：原项目没有留下，只写了格式。
 
-## 许可与致谢
+## 许可
 
 - 自己写的内容用 [MIT](../LICENSE)，以下除外，全文和其他来源见 [THIRD_PARTY.md](THIRD_PARTY.md)。
 - `plugin/sdk/`：SCS Software 的 SDK 头文件，许可见目录里的 `sdk_license.txt`。
 - CityHash 的 Python 移植和 ETS2LA 插件的共享内存布局：均为 MIT。
-- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
-- 代码与文档：大部分由 AI 编程助手编写，提交记录没有写明型号。整理和经验文档：Claude Opus 5.6。
