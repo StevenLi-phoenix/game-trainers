@@ -1,0 +1,8 @@
+{
+  "id": "turing",
+  "name": "图灵完备",
+  "exe": "Turing Complete.exe",
+  "appid": 1444480,
+  "hook": true,
+  "say_port": 47904
+}
