@@ -1,0 +1,8 @@
+{
+  "id": "mindustry",
+  "name": "Mindustry",
+  "exe": "Mindustry.exe",
+  "appid": 1127400,
+  "hook": true,
+  "say_port": 47905
+}
