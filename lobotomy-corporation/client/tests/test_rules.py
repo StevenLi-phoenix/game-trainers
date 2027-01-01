@@ -244,9 +244,11 @@ def test_run9_ego_goals():
         S.MILESTONES_9, S.DAY46_NEED, S.WANT_903, S.ALEPH_STORE = m, need, want, store
     assert S.aleph_stored(39, 9) and not S.aleph_stored(42, 9) and not S.aleph_stored(30, 8)
     assert S.milestone(7, 9)[0] == 10 and "aleph 7/8" in S.milestone_gap(28, {"l5": 30, "aleph": 7, "waw_armor": 12}, 9) and S.milestone(7, 8) == (0, {})
-    # L8 的槽留 1 格（第 26 天起有午夜）
+    # L8 的槽留 1 格（第 26 天起有午夜）；第 10 周目再多留 1 格
+    spare, S.TRAIN_SPARE = S.TRAIN_SPARE, {}
     L8 = {"meltdownLevel": 8, "meltdownGauge": 9, "meltdownMax": 12}
     assert S.train_room(L8, 1, 26) == 1 and S.train_room(L8, 1, 25) is None and S.train_room(dict(L8, meltdownLevel=7), 0, 26) is None
+    S.TRAIN_SPARE = spare
     old, ok = S.ACTIVE_RUN, story.max_ok_risk
     story.max_ok_risk = lambda t: 5
     try:
@@ -267,12 +269,66 @@ def test_run9_ego_goals():
         assert story.potential_black(rich) > S.BLACK_GOAL and story.wanted(28, rich, []) == ("O-04-66",)
         assert story.aleph_reroll([he], 28, False, facility=[], want=("O-04-66",), best=-5) and not story.aleph_reroll([he], 28, False, facility=[], want=("O-04-66",), best=5) and not story.aleph_reroll([he], 28, False, facility=[], want=(), best=-5)
         tool = [(0, X(300101, "T-09-85", "HE", 0), []), (0, X(300104, "O-09-91", "HE", 3), [])]
-        assert story.bad_tools_904(tool, 4) and not story.bad_tools_904(tool + [(0, X(300102, "T-09-86", "HE"), [])], 4)
+        assert story.bad_tools_904(tool, 4) and not story.bad_tools_904(tool + [(0, X(300106, "O-09-95", "TETH"), [])], 4)
+        assert story.bad_tools_904(tool + [(0, X(300102, "T-09-86", "WAW", 6), [])], 4)      # 黄泉列车没人用就伤人，不算能收的
     finally:
         S.ACTIVE_RUN, story.max_ok_risk = old, ok
     inv = [{"id": 200019, "type": "WEAPON", "grade": "5"}, {"id": 200026, "type": "WEAPON", "grade": "4"}, {"id": 300058, "type": "ARMOR", "grade": "5"}]
     c = prepare.milestone_counts([{"level": 5, "stats": {"W": 81}}, {"level": 4, "stats": {"W": 60}}], inv)
     assert (c["l5"], c["w80"], c["aleph"], c["waw_armor"], c["red"]) == (1, 1, 2, 1, 1) and 20 < c["black"] < 35, c
+
+
+def test_run10_plan():
+    """第 10 周目（plan.md 第 13 节）：没有核心和任务，第 2–45 天不封顶；ALEPH 装备照穿；CENSORED 等不收；死 1–2 人不停。"""
+    from lobotomy_ctl.play import story, workday
+    S = schedule
+    assert S.validate(10) == [], S.validate(10)
+    ds = S.days(10)
+    assert not any(d.cores or d.mission or d.makeup for d in ds.values()) and all(S.train_day(n, 10) == (2 <= n <= 45) for n in ds)
+    assert not any(S.aleph_stored(n, 10) for n in ds) and S.milestone(7, 10)[0] == 10 and S.milestone(46, 10) == (0, {})
+    L8 = {"meltdownLevel": 8, "meltdownGauge": 8, "meltdownMax": 12}
+    assert S.train_room(L8, 1, 43) == 1 and S.train_room(dict(L8, meltdownGauge=9), 1, 43) == 0        # 比第 9 周目多留一格
+    wd = workday.Workday.__new__(workday.Workday)
+    wd.work_since = {}
+    cr = lambda *st: {"creatures": [{"id": i, "state": x} for i, x in enumerate(st)]}
+    assert wd._just_started(cr("WAIT", "WORKING"), 100.0) == 1 and wd._just_started(cr("WORKING", "WORKING"), 101.5) == 2
+    assert wd._just_started(cr("WORKING", "WORKING"), 102.5) == 1 and wd._just_started(cr("WAIT", "WORKING"), 110.0) == 0
+    assert [S.train_seconds(d, 10) for d in (2, 20, 21, 45)] == [900, 900, 1200, 1200] and S.train_seconds(20, 9) == 1800
+    assert S.train_seconds(10, 10, [5] * 8 + [4] * 2) == 450 and S.train_seconds(10, 10, [5] * 6 + [4] * 4) == 900
+    assert S.train_seconds(30, 10, [5] * 30) == 600 and S.train_seconds(36, 10, [5] * 42 + [4]) == 1200 and S.train_seconds(20, 9, [5]) == 1800
+    old, ok = S.ACTIVE_RUN, story.max_ok_risk
+    story.max_ok_risk = lambda t: 5
+    try:
+        S.ACTIVE_RUN = 10
+        X = lambda meta, code, risk, obs=4: {"metaId": meta, "code": code, "risk": risk, "observeLevel": obs, "index": meta}
+        cens, tale = X(100056, "O-03-89", "ALEPH"), X(100001, "O-01-12", "TETH")
+        assert story.score_candidate(tale, 43, {"facility": []}, {})[0] > story.score_candidate(cens, 43, {"facility": []}, {})[0]
+        assert story.bad_tools_904([(0, cens, [])], 43)          # 能收的只有 CENSORED：先重抽一次
+        assert workday.loss_go_on(2) and not workday.loss_go_on(3) and "必须重开" not in workday.loss_verdict(2, [5, 4, 4]) and "必须重开" in workday.loss_verdict(3, [])
+        assert workday.farm_day(ds[20], False, False, False)
+        S.ACTIVE_RUN = 9
+        assert not story.bad_tools_904([(0, cens, [])], 43) and not workday.loss_go_on(1) and "必须重开" in workday.loss_verdict(1, [5])
+    finally:
+        S.ACTIVE_RUN, story.max_ok_risk = old, ok
+
+
+def test_turbo_clock():
+    """加速时 client 按插件的虚拟墙钟计时、等待；开关前后时间连续、不倒退；第 48–50 天不加速。"""
+    from lobotomy_ctl.clock import Clock
+    c, slept = Clock(), []
+    c.bind(slept.append)
+    t0 = c.time()
+    c.update(None)
+    assert not c.virtual and c.time() - t0 < 1
+    c.update(5.0)
+    t1 = c.time()
+    c.update(9.5)
+    c.sleep(0.5)
+    assert c.virtual and abs(c.time() - t1 - 4.5) < 1e-6 and slept == [0.5] and c.monotonic() == c.time()
+    t2 = c.time()
+    c.update(None)
+    assert not c.virtual and 0 <= c.time() - t2 < 1 and c.strftime("%Y")
+    assert schedule.turbo(47) and schedule.turbo(48) is None and schedule.turbo(50) is None
 
 
 if __name__ == "__main__":

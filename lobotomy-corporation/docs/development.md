@@ -10,7 +10,8 @@
 | `client/` | Python 包 `lobotomy_ctl`：客户端、CLI、MCP、自动驾驶 |
 | `docs/game-api.md` | 游戏内部接口、插件约束、`play` 命令和 trace 的说明 |
 | `docs/notes.md` | 经验与复盘 |
-| `tools/` | 从自己的游戏生成数据的脚本；`restart_game.ps1` 重启游戏并等待插件就绪 |
+| `tools/` | 从自己的游戏生成数据、连续打、静音、重启游戏 |
+| `tools/video/` | 从日志离线生成讲稿、字幕和镜头清单 |
 
 ## 测试
 

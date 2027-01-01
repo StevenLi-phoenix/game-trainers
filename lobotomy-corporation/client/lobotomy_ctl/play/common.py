@@ -4,8 +4,8 @@ from __future__ import annotations
 import json
 import os
 import sys
-import time
 
+from ..clock import time
 from ..client import Client, GameError
 from ..trace import Tracer
 
@@ -53,11 +53,11 @@ class Ctx:
     # ---- 输出 ----
     def _file(self, day):
         if day != self._log_day or self._logf is None:
-            from ..schedule import ACTIVE_RUN
+            from ..schedule import run_label
             os.makedirs(LOG_DIR, exist_ok=True)
             if self._logf:
                 self._logf.close()
-            self._logf = open(os.path.join(LOG_DIR, f"run{ACTIVE_RUN}-day{day}.log"), "a", encoding="utf-8")
+            self._logf = open(os.path.join(LOG_DIR, f"run{run_label()}-day{day}.log"), "a", encoding="utf-8")
             self._log_day = day
         return self._logf
 
@@ -69,7 +69,7 @@ class Ctx:
     def day(self, v):
         self._day = v
         from .kether import TIME_KEYS, hands_off
-        self.c.forbid = TIME_KEYS if hands_off(v) else frozenset()      # 第 49 天：暂停一次就死人
+        self.c.forbid = TIME_KEYS if hands_off(v) else frozenset()      # 第 48、49 天全程实时
         self.tracer.set_context(v, self._attempt)
 
     @property

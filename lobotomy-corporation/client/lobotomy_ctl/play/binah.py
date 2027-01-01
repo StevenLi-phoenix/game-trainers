@@ -15,8 +15,8 @@
 """
 from __future__ import annotations
 
-import time
 
+from ..clock import time
 from .. import knowledge as kb
 from .. import realtime
 from ..client import GameError
@@ -404,7 +404,7 @@ class Binah(rm.RedMist):
                 continue
             if k[1] is None:
                 k[1] = now
-            if any(w in str(a.get("state")).upper() for w in ("WORK", "MANAGE")) and a.get("target") not in (None, cid) and str(a.get("passage")).endswith("@creature"):
+            if kb.at_work(a) and a.get("target") not in (None, cid) and str(a.get("passage")).endswith("@creature"):
                 k[2] = True
             if now - k[1] < rule.get("kit_hold", 3.0):
                 if rule.get("kit_needs_work") and not k[2]:
@@ -525,7 +525,7 @@ class Binah(rm.RedMist):
         dests = [r for r in self.wd.main_room.values()] + [r for rs in self.wd.iso.values() for r in rs]
         for a in sorted(ags.values(), key=lambda a: a["id"]):
             i = a["id"]
-            if i in taken or any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE")):
+            if i in taken or kb.at_work(a):
                 continue
             to = self.dodge_to.get(i)
             if to is None or a.get("passage") == to:
@@ -576,7 +576,7 @@ class Binah(rm.RedMist):
             i, here = a["id"], str(a.get("passage"))
             if i in taken:
                 continue
-            if any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE")):
+            if kb.at_work(a):
                 continue                        # 在做熔毁：做完再动
             loc = realtime.locate(here, a.get("x"))
             near = not here.endswith("@creature") and (here == h.get("passage") or loc is not None and d.get(loc[0], 99.0) < THREAT_S)

@@ -15,7 +15,7 @@ HANDOFF_DIR = os.path.join(REPO, "logs", "handoff")
 
 
 def handoff_path(run: int | None = None) -> str:
-    return os.path.join(HANDOFF_DIR, f"run{run or schedule.ACTIVE_RUN}.md")
+    return os.path.join(HANDOFF_DIR, f"run{run or schedule.run_label()}.md")
 
 
 def _dist(values: list[int]) -> str:
@@ -31,7 +31,7 @@ def format_entry(d: dict) -> str:
     lv = d.get("levels") or {}
     nx = d.get("next") or {}
     lines = [
-        f"## 第 {d['day']} 天（第 {d.get('run', schedule.ACTIVE_RUN)} 周目）  {d.get('time', '')}",
+        f"## 第 {d['day']} 天（第 {d.get('run', schedule.run_label())} 周目）  {d.get('time', '')}",
         f"- 结果：{'通关' if d.get('cleared') else '未通关'}；{d.get('result', '')}；尝试 {d.get('attempts', 1)} 次",
         "- 死亡：" + ("；".join(d.get("deaths") or []) or "无"),
         f"- 人员：{sum(lv.values())} 人；L3 {lv.get(3, 0)} / L4 {lv.get(4, 0)} / L5 {lv.get(5, 0)}（L1 {lv.get(1, 0)} / L2 {lv.get(2, 0)}）",
@@ -111,7 +111,7 @@ def collect(ctx: Ctx, day: int, work: dict | None, attempts: int, result: dict |
         st_txt = "；".join(x for x in (
             ("抽取 " + "、".join(n for n in story.get("picked") or [] if n)) if story.get("picked") else "",
             f"扩建 {schedule.CN.get(story['expanded'], story['expanded'])}" if story.get("expanded") else "") if x)
-    return {"day": day, "run": schedule.ACTIVE_RUN, "time": time.strftime("%Y-%m-%d %H:%M"),
+    return {"day": day, "run": schedule.run_label(), "time": time.strftime("%Y-%m-%d %H:%M"),
             "cleared": w.get("status") == "ended", "attempts": attempts, "result": res, "deaths": w.get("deaths") or [],
             "levels": levels, "armor": armor, "weapon": weapon,
             "aleph": sum(grade_of(e) >= 5 and e["type"] in ("ARMOR", "WEAPON") for e in inv), "missions": missions, "overtime": ot,
@@ -124,6 +124,6 @@ def append(entry: str, run: int | None = None) -> str:
     new = not os.path.exists(p)
     with open(p, "a", encoding="utf-8") as f:
         if new:
-            f.write(f"# 第 {run or schedule.ACTIVE_RUN} 周目交接记录\n\n由 `python -m lobotomy_ctl.play day` 每天结束时追加。\n\n")
+            f.write(f"# 第 {run or schedule.run_label()} 周目交接记录\n\n由 `python -m lobotomy_ctl.play day` 每天结束时追加。\n\n")
         f.write(entry + "\n")
     return p

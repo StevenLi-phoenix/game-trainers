@@ -263,6 +263,7 @@ namespace LobotomyController
         static object Screenshot(Args a)
         {
             var path = a.Str("path", System.IO.Path.Combine(BepInEx.Paths.BepInExRootPath, "lc_screenshot.png"));
+            Turbo.Show();
             ScreenCapture.CaptureScreenshot(path);
             return path;
         }

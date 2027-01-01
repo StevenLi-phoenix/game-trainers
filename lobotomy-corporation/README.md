@@ -56,6 +56,21 @@ lcctl auto --days 5                       # 连续 5 次 play day（玩家逻辑
 
 参数写成 `key=value`，value 按 JSON 解析（失败时当字符串）。`--json` 输出原始 JSON。
 
+## 连续打
+
+```powershell
+python tools/run_days.py --until 45        # 从当前这天打到第 45 天，没过就停
+python tools/new_run.py 11                 # 备份存档，开新周目，打到第 50 天
+python tools/practice_day.py --times 4     # 反复练同一天，看稳定性
+```
+
+- 每天开打前自动备份存档。日志和备份放在 `run/`，用环境变量 `LC_WORK_DIR` 改位置。
+- `time.turbo` 让帧跑得更快，每帧的步长不变，结果和原速逐帧相同。设 `LC_TURBO=0` 用原速。
+- `LC_SHOW=1` 是讲解局：原速、不暂停，镜头跟着操作走。
+- 同时开几个游戏见 [docs/multi-instance.md](docs/multi-instance.md)。
+
+打完后，`python -m tools.video --help` 能从日志离线生成讲稿、字幕和镜头清单。
+
 ## MCP
 
 MCP 客户端配置示例（`.mcp.json`）：

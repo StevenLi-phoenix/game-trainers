@@ -154,8 +154,8 @@ class Tracer:
     def path(self) -> str:
         run = self.run
         if run is None:
-            from .schedule import ACTIVE_RUN
-            run = ACTIVE_RUN
+            from .schedule import run_label
+            run = run_label()
         return os.path.join(self.log_dir, f"run{run}-day{self.day}.trace.jsonl")
 
     def _write(self, ev: dict) -> None:
@@ -286,14 +286,24 @@ def emit(client, kind: str, **fields) -> None:
             pass
 
 
+def decision(owner, action, rule: str, **facts) -> None:
+    """只记已有分支和参数，不向游戏发命令。候选仍可能被 guard 删掉，事后以 call 为准。"""
+    try:
+        caller = sys._getframe(1)
+        source = f"{os.path.basename(caller.f_code.co_filename)}:{caller.f_lineno}"
+        emit(owner.c, "rule", c=action[0], p=action[1], rule=rule, facts=facts, source=source)
+    except Exception:
+        pass  # 沿用 emit 约定，假客户端或记录失败不影响执行
+
+
 # ---------------- 读取 ----------------
 def resolve(arg: str) -> str:
     """文件路径；也接受天数（当前周目）或 run7-day33 这种前缀。"""
     if os.path.exists(arg):
         return arg
     if arg.isdigit():
-        from .schedule import ACTIVE_RUN
-        arg = f"run{ACTIVE_RUN}-day{arg}"
+        from .schedule import run_label
+        arg = f"run{run_label()}-day{arg}"
     for p in (arg, os.path.join(LOG_DIR, arg)):
         for suf in ("", ".trace.jsonl", ".trace.jsonl.gz", ".gz"):
             if os.path.exists(p + suf):
@@ -448,7 +458,7 @@ AG_FIELDS = ("passage", "state", "target", "targetWorker", "panic", "crazy", "de
 def _tgt(a) -> str:
     """员工的 target：工作中是异想体（c12），镇压时是敌对单位的 instanceId（#12，可能是考验单位）。"""
     st = str(a.get("state")).upper()
-    return ("c" if "MANAGE" in st or "WORK" in st else "#") + str(a.get("target"))
+    return ("c" if "MANAGE" in st or st in ("WORK", "WORKING") else "#") + str(a.get("target"))
 
 
 def _span(t0, t1) -> str:

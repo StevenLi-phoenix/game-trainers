@@ -8,6 +8,7 @@ from __future__ import annotations
 import sys
 
 from .client import Client
+from .clock import show_mode
 
 
 def main() -> int:
@@ -30,7 +31,7 @@ def main() -> int:
             if c.call("phase") == "manage":
                 s = c.call("manage.state")
                 # 不暂停模式（侯克玛抑制/第 49 天/time.nopause）下不暂停，游戏继续运行
-                if s["gameState"] != "PAUSE" and not s.get("noPause") and not s.get("pauseLocked"):
+                if not show_mode() and s["gameState"] != "PAUSE" and not s.get("noPause") and not s.get("pauseLocked"):
                     c.call("time.pause")
         what = "all"
     ph = c.call("phase")

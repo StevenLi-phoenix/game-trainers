@@ -394,7 +394,9 @@ RULES: dict[int, dict] = {
              "why": "Knight of Despair O-01-73: GOOD blesses the worker; it escapes when that worker dies or panics; no work = no blessing = never escapes"},
     # 时限或干扰型工具（fundamentals.md 5.3）：要定期使用；信念与承诺失败会毁掉 E.G.O；汁液有概率秒杀
     300108: {"extract_penalty": 100, "why": "T-09-97: failure destroys E.G.O"},
-    300102: {"extract_penalty": 100, "why": "T-09-86: must be used periodically"},
+    # HellTrain.cs：没人进去用就每 150 秒发一班，对路线上没在工作的人各打 100 黑，躲在收容室里也中。打法程序不用工具，收进来就每天死人
+    # （第 12 周目第 14 天：两班各死 1 人）。unattended_harm：抽取时排在所有别的工具后面，剩下的也不好就重抽。
+    300102: {"extract_penalty": 400, "unattended_harm": True, "why": "T-09-86: departs every 150 s unless used, 100 black to anyone on its path"},
     # BigTreeSap.cs：爆炸概率 = (explodeLevel − 1)×15%，OnStageStart 重置成 1 -> 每天第一次是 0%。观察 4 级要用 10 次（observeData care_3），一天一次
     300005: {"extract_penalty": 100, "why": "T-09-80: chance of instant death", "daily_safe_field": ("explodeLevel", 1), "observe_to": 5},
     # 阳 O-07-103（Yang.cs:39-155）：装备者每 30 秒让阴 −1；阴出逃时阳一起出逃并合体（Yin.cs:248-310）。第 6 周目第 24 天三选一里被选上。
@@ -606,6 +608,14 @@ def counter_missing(meta_id, qliphoth_max=None) -> bool:
     return qm is None or int(qm) > 0
 
 
+def at_work(a: dict, *more: str) -> bool:
+    """员工手上有工作（在路上或在收容室里）：AgentAIState 里只有 MANAGE。不能找 "WORK"：AgentAIState.SUPPRESS_WORKER（镇压员工）也含它，
+    第 11 周目第 48 天 9 个人围着一个叫不醒的同事，全被当成在工作，黎明前的细流名额占满，1700 游戏秒没派出一个工作。
+    more：另外也算忙的状态（OBSERVE、CANNOT）。"""
+    st = str(a.get("state")).upper()
+    return st in ("WORK", "WORKING") or any(k in st for k in ("MANAGE",) + more)
+
+
 def rule(meta_id: int) -> dict:
     r = RULES.get(meta_id, {})
     if counter_missing(meta_id):
@@ -786,5 +796,5 @@ def enter_trap_blocked(cr: dict, agents: list[dict], extra: int = 0) -> bool:
         return False
     if trap == "zero":   # 歌唱机：别处的工作不压它的计数器，只在已经归零时进门中招
         return int(cr.get("qliphoth") or 0) <= 0
-    busy = sum(1 for a in agents if not a.get("dead") and any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE")))
+    busy = sum(1 for a in agents if not a.get("dead") and at_work(a))
     return int(cr.get("qliphoth") or 0) <= busy + extra + 1

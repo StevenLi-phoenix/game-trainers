@@ -20,16 +20,16 @@ from __future__ import annotations
 
 import json
 import os
-import time
 from pathlib import Path
 
+from ..clock import show_mode, time
 from .. import knowledge as kb
 from .. import schedule
 from ..client import GameError
 from ..policy import overtime_blockers, should_overtime
 from .. import realtime
 from ..realtime import DEPT_ADJ, HybridLoop, handle_meltdowns
-from ..trace import emit
+from ..trace import decision, emit
 from . import chesed
 from . import dusk
 from . import hod10
@@ -113,7 +113,8 @@ def pick_work(agents: list[dict], creatures: list[dict], matrix: dict, *, need_p
               blocked_sefiras: set = frozenset(), rejects: list | None = None,
               work_count: dict | None = None, feel_seen: dict | None = None,
               cand: dict | None = None, same_dept: bool = False, guard: dict | None = None,
-              local: dict | None = None, burst: bool = False, train_p=frozenset(), l5_mult: float = 1.0, energy: float | None = None, extra=frozenset(), safe: bool = False) -> list[tuple[int, int, str, float]]:
+              local: dict | None = None, burst: bool = False, train_p=frozenset(), l5_mult: float = 1.0, energy: float | None = None, extra=frozenset(), safe: bool = False,
+              risk_cache: dict | None = None) -> list[tuple[int, int, str, float]]:
     """日常派工：返回 [(agent, creature, work, prob)]。locked = {agentId: 只允许去的 creature id}（lock_after）。
 
     对每个 (员工, 异想体, 工作) 用 workvalue.evaluate 估经验和风险；风险过门槛的丢掉（rejects 收集原因），
@@ -135,6 +136,7 @@ def pick_work(agents: list[dict], creatures: list[dict], matrix: dict, *, need_p
     energy：只看能源（第 47 天）：分数 = 成功率 × 箱数，低于这个数的不派；WAW 可以重复做（过载的 −4% 已经在显示的成功率里）。
     safe：齐射挑人只看死亡、恐慌概率（第 48 天：没一次推完的话，剩下的几十秒 ×5 点亮三种）。
     train_p：1004 要练到正义 100 的人（play/justice.py），他们的 P 工作加分。"""
+    reuse = show_mode()
     lim = over.get("_risk") or {}
     guard = guard or {}
     floor = dict(over.get("_min_prob") or {})
@@ -160,8 +162,12 @@ def pick_work(agents: list[dict], creatures: list[dict], matrix: dict, *, need_p
         if local is not None and x["id"] not in local:
             continue
         crs.append((r, x))
+    # 只在同一天复用 evaluate / acceptable（图鉴、基础规则固定）。JSON 快照取值而非
+    # 引用，嵌套字段原地修改也能失效。每个组合只保留上一次，派工历史、出逃门槛照常判。
+    agent_keys = {a["id"]: repr(a) for a in agents} if risk_cache is not None else {}
     cands = []
     for r, x in crs:
+        cell_key = repr((x, r, lim)) if risk_cache is not None else None
         minp = r.get("min_prob", floor.get(str(x.get("risk")), 0.0))
         works = set(r.get("works") or "RWBP") - set(r.get("avoid") or [])
         for a in agents:
@@ -197,8 +203,18 @@ def pick_work(agents: list[dict], creatures: list[dict], matrix: dict, *, need_p
                     continue
                 if cw is not None and ((cw and w not in cw) or (xr >= 3 and p < CAND_MIN_PROB)):
                     continue
-                ev = wv.evaluate(a, x, w, p, r)
-                why = wv.acceptable(ev, a, x, lim) or (None if burst else escape_reject(ev, x, guard) or sp_floor_reject(ev, a, sp_floor))
+                if risk_cache is not None:
+                    slot = a["id"], x["id"], w
+                    key = agent_keys[a["id"]], cell_key, p
+                    saved = risk_cache.get(slot)
+                if risk_cache is not None and saved and saved[0] == key:
+                    _, ev, why = saved
+                else:
+                    ev = wv.evaluate(a, x, w, p, r, reuse=True) if reuse else wv.evaluate(a, x, w, p, r)
+                    why = wv.acceptable(ev, a, x, lim)
+                    if risk_cache is not None:
+                        risk_cache[slot] = key, ev, why
+                why = why or (None if burst else escape_reject(ev, x, guard) or sp_floor_reject(ev, a, sp_floor))
                 if why:
                     if rejects is not None:
                         rejects.append((a["id"], x["id"], w, p, why))
@@ -676,7 +692,7 @@ def bird_feeders(hostiles: list[dict], agents: list[dict], taken: set, n: int = 
         return None, []   # 它的走廊里还有别的敌人：不送人过去
     def ok(a):
         return not a.get("dead") and not a.get("panic") and a.get("hp", 0) >= 0.5 * (a.get("maxHp") or 1) \
-            and "WORK" not in str(a.get("state")).upper() and "MANAGE" not in str(a.get("state")).upper()
+            and not kb.at_work(a)
     keep = [a["id"] for a in agents if a["id"] in current and a["id"] not in taken and ok(a)][:n]
     pool = [a for a in agents if a["id"] not in taken and a["id"] not in keep and ok(a)
             and a.get("state") == "IDLE" and (a.get("level") or 1) <= 2]
@@ -707,7 +723,7 @@ KEEPER_REACH_S = 35.0    # 703 的 ALEPH 熔毁 60 秒：此刻有空、能做�
 
 
 def _working(a: dict) -> bool:
-    return any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE", "OBSERVE"))
+    return kb.at_work(a, "OBSERVE")
 
 
 def out_of_reach(x: dict, agents: list[dict], sef_of: dict) -> bool:
@@ -799,9 +815,18 @@ def lost_at_end(agents: list[dict]) -> list[dict]:
 
 
 def panic_wait(agents: list[dict], since_quota: float) -> bool:
-    """收工前等恐慌的员工恢复（有人在镇压）：收工时还在恐慌的人直接死、装备一起丢（AgentModel.OnStageEnd：IsPanic -> Die）。
+    """收工前等恐慌、失控（被催眠）的员工恢复（有人在镇压）：收工时还在恐慌的人直接死、装备一起丢（AgentModel.OnStageEnd：IsPanic -> Die）。
     第 8 周目第 40 天：达纳 t=337 恐慌，t=349 能源达标马上收工，人没了，日志写 0 死亡。"""
-    return since_quota < PANIC_WAIT_S and any(a.get("panic") and not a.get("dead") for a in agents)
+    return since_quota < PANIC_WAIT_S and bool(lost_at_end(agents))
+
+
+def idle_since(s: dict, agents: list[dict], last: float | None, now: float) -> float | None:
+    """停摆看门狗的计时起点：能源没到配额、没有一个异想体在被工作、也没有人在去的路上，从什么时候开始；不算停摆 -> None。
+    只看异想体和员工的真实状态，不看派工代码自己的记录（第 11 周目第 48 天就是记录错了：以为 9 个人在工作）。"""
+    if (s.get("energy") or 0) >= (s.get("energyNeed") or 0) or any(kb.at_work(a) and not a.get("dead") for a in agents) \
+            or any(str(x.get("state")).upper().startswith("WORK") for x in s.get("creatures") or []):
+        return None
+    return now if last is None or now < last else last
 
 
 def lv_of(s: dict):
@@ -876,12 +901,14 @@ def dawn_imminent(s: dict, dawn_seen: bool) -> bool:
 # 第 33 天实测：dawn_imminent 时日常派工全停，熔毁槽只靠工作完成涨，于是槽永远差 1–3 格，黎明永远不来（t=250–800 能源卡在 302）。
 # 改成"细流"：槽快满时最多 DAWN_TRICKLE 人同时在做日常（L1–2 优先，其次等级低的），其余人空着等黎明。
 DAWN_TRICKLE = 2
+NO_PROGRESS_S = 240.0       # 能源和熔毁槽这么久没动就在日志里报一次
+IDLE_S = 60.0               # 该派工作却没有一个人在工作，这么久就算停摆
 
 
 def dawn_trickle(jobs: list, agents: list[dict], limit: int = DAWN_TRICKLE) -> list:
     """jobs = pick_work 的 [(agent, creature, work, p)]。已在工作的人算进名额；剩余名额给等级最低的人。"""
     lv = {a["id"]: (a.get("level") or 1) for a in agents}
-    working = sum(1 for a in agents if not a.get("dead") and any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE")))
+    working = sum(1 for a in agents if not a.get("dead") and kb.at_work(a))
     room = max(0, limit - working)
     return sorted(jobs, key=lambda j: (lv.get(j[0], 1), j[0]))[:room]
 
@@ -904,7 +931,7 @@ def dawn_assign(dawns: list[dict], agents: list[dict], taken: set, sef_of: dict,
     order = sorted(dawns, key=lambda h: (-dawn_danger(h, creatures, sef_of), h.get("hp") or 0, h.get("id")))
     have = {h["id"]: sum(1 for t in busy.values() if t == h["id"]) for h in order}
     free = [a for a in agents if a["id"] not in taken and not a.get("dead") and not a.get("panic")
-            and not any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE", "OBSERVE"))
+            and not kb.at_work(a, "OBSERVE")
             and a.get("hp", 0) >= 0.5 * (a.get("maxHp") or 1) and a.get("sp", 0) >= 0.5 * (a.get("maxSp") or 1)]
     free.sort(key=lambda a: (-(a.get("level") or 1), a["id"]))
     used: set = set()
@@ -1081,7 +1108,7 @@ def fighters_for(h: dict, agents: list[dict], armor: dict, taken: set, sef_of_pa
     min_lvl = 1 if tier <= 2 and h.get("kind") == "ordeal" else 2 if tier <= 2 else 3
     pool = []
     for a in agents:
-        if a["id"] in taken or a.get("dead") or a.get("panic") or any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE", "OBSERVE")):
+        if a["id"] in taken or a.get("dead") or a.get("panic") or kb.at_work(a, "OBSERVE"):
             continue
         if only is not None and a["id"] not in only:   # 霍德 10 的固定击杀队（hod10.kill_team）
             continue
@@ -1342,12 +1369,19 @@ def too_many_deaths(lost: int, n0: int, quota_met: bool, key_lost: int = 0) -> b
 AMBER_FINISH_GAP, AMBER_FINISH_DEATHS = 0.35, 1.0     # 普通日琥珀黄昏来时能源差不到三成五、穿走廊估计死亡 ≤1：进收容室做完再收工（stop）
 
 
+GAUGE_LAG = 2.0      # 开工后熔毁槽 +1 的延迟（游戏秒，实测 1 秒左右）
 LOSS_DEATHS, LOSS_WAW = 3, 2     # 普通日一天死这么多人、或丢这么多件 WAW 装备才重开
+
+
+def loss_go_on(n_dead: int) -> bool:
+    """第 10 周目起死亡不丢装备（905 的奖励）：死 1–2 人不停，记进交接、接着打；死 LOSS_DEATHS 人才停下查。"""
+    return schedule.ACTIVE_RUN >= 10 and n_dead < LOSS_DEATHS
 
 
 def loss_verdict(n_dead: int, gears: list[int], day: int | None = None) -> str:
     """第 9 周目普通日死人停下时的结论（第 33 天以后的标准）：丢 ALEPH、一天死 LOSS_DEATHS 人以上、丢 LOSS_WAW 件以上 WAW 才重开；
     死 1–2 人查完原因接着打，人可以再雇，重开额度留给 903/904。gears = 今天死者每件装备的等级。"""
+    gears = [] if schedule.ACTIVE_RUN >= 10 else gears
     waw = sum(g == 4 for g in gears)
     why = "丢了 ALEPH 装备" if any(g >= 5 for g in gears) else f"今天死了 {n_dead} 人" if n_dead >= LOSS_DEATHS \
         else f"丢了 {waw} 件 WAW 装备" if waw >= LOSS_WAW else None
@@ -1371,19 +1405,33 @@ class Workday:
         self.worked_level: dict = {}
         self.train_done = False
         self.epoch, self.epoch_mark = 0, (None, None)    # 熔毁槽满过几次：每次槽满游戏清过载成功率（ResetProbReductionCounterAll），L10 以后等级不再变
-        if schedule.train_day(ctx.day) and (ctx.day or 0) > 42:
+        if schedule.ACTIVE_RUN >= 10 or schedule.train_day(ctx.day) and (ctx.day or 0) > 42:
             wv.STAT_CAP = 130
         self.train = schedule.train_day(ctx.day)         # 练级日（schedule.TRAIN_DAYS）：没有熔毁，加班只看时间和午夜（train_room）
+        self.director = None
+        self.lit_path = None
+        if show_mode():
+            from .director import Director
+            self.director = Director(ctx)
+            if ctx.day == 48:
+                self.lit_path = kether.LIT_PATH
         self.kit_t = -1e9
+        self.click_at: dict = {}
         self.cam_wait: set = set()      # camera_on 的异想体里现在不在画面里的（camera_lock）
         self.noon_t = None          # noon_room 从什么时候起一份都不让派
         self.ctl_ok: dict = {}      # 员工 -> 最后一次听指挥的时间（_loss）
         self.train_full = None      # L8 的槽只剩 1 格是从什么时候起的（train_wrap）
+        self.work_since: dict = {}      # 异想体 -> 从什么时候起在工作（_just_started）
         self.dead0 = None
+        self.loss_said: set = set()     # 已经记过的死者（_loss，第 10 周目死 1–2 人不停）
         self.n0 = 0
         self.preposed: dict = {}
         self.prepos: dict = {}      # 第 47 天：{熔毁等级: 开始就位的时间}
+        self.idle_t = None          # 停摆看门狗：idle_since
+        self.idle_held = False      # 上一轮是有意停派
+        self.prog = (None, 0.0)     # (能源, 熔毁等级, 槽) 和它上次变化的时间
         self.job_t = None           # 第 47 天：上一次派出工作的时间（kether.energy_min）
+        self.risk_cache = {} if ctx.day == 47 else None
         self.kgroup: dict = {}
         self.keth_wait = None
         self.keth_full = None       # 科特尔日：哪一档熔毁已经全员回满（kether.fill_room 放开最后几个工）
@@ -1518,6 +1566,7 @@ class Workday:
         self.fail_noted = None
         self.dawn_t: dict = {}              # 黎明单位 id -> 第一次看到的 playTime（dawn_want）
         self.rh_last = None                 # 小红帽雇佣兵计数器（上次打印的值）
+        self.refused: dict = {}             # creatureId -> (连续被拒次数, 停派到的真实时间)
         self.wsent: dict = {}               # agentId -> 想做的实际工作（探测/换算后的预期，用来核对返回的 skill）
         self.drain_checked = False          # 碧蓝新星可行性（理想条件下的 hod10.drain_expected）已经算过
         self.stage_t: dict = {}             # 被派去集合的员工 id -> 派出时刻（time.time()）
@@ -1536,13 +1585,13 @@ class Workday:
         return self.front_on and self.h10 and (not self.h10_cleared or self.kid_phase)
 
     # ---------- 准备 ----------
-    def _justice(self, agents, ms) -> None:
+    def _justice(self, agents, ms, read) -> None:
         """1004 没完成：读每个人的正义数值（agent.info），定今天优先练谁。"""
         if not justice.open_(ms):
             return
         try:
-            st = {a["id"]: ((self.c.call("agent.info", agent=a["id"]) or {}).get("stats") or {}).get("P") or 0 for a in agents if not a.get("dead")}
-            core = core_active(self.c.call("manage.state"))
+            st = {a["id"]: ((read.call("agent.info", agent=a["id"]) or {}).get("stats") or {}).get("P") or 0 for a in agents if not a.get("dead")}
+            core = core_active(read.call("manage.state"))
         except GameError as e:
             self.ctx.note(f"1004：读不到正义数值（{e}），今天不专门练")
             return
@@ -1551,33 +1600,43 @@ class Workday:
             f"{a['name']} {st[a['id']]}" for a in agents if a["id"] in self.p_gap) if self.p_gap else ""))
 
     def setup(self) -> None:
-        ps = self.c.call("map.passages")
+        read = self.c
+        if self.director:
+            from .opening import Opening
+            read = Opening(self.c, self.director)
+        s0 = (read.data.get("manage.state") if self.director else None) or self.ctx.try_call("manage.state") or {}
+        if (s0.get("playTime") or 0) < 30:
+            for a in lost_at_end(s0.get("agents") or []):       # 第 11 周目第 48 天：第 47 天收工时被催眠的人带着失控和无敌进来，叫不醒
+                self.ctx.say(f"  开工检查：{a.get('name')}（L{a.get('level')}）带着{'恐慌' if a.get('panic') else '失控'}进了今天，不派工、不当敌人打")
+        ps = read.call("map.passages")
         self.sef_of = {p["id"]: p["sefira"] for p in ps}
         self.ptype = {p["id"]: p.get("type") for p in ps}
         self.main_room = self.main_rooms0 = dusk.main_rooms(ps)
+        if self.director:
+            self.director.main = self.main_rooms0
         self.n_hall = sum(1 for p in ps if p.get("type") == "HORIZONTAL")
         self.iso: dict = {}
         self.cell_of: dict = {}
-        self._load_rooms()
+        self._load_rooms(read)
         self.mk_hold_said = False
         for p in ps:
             if p.get("isolate"):
                 self.iso.setdefault(p["sefira"], []).append(p["id"])
-        self.need_pe = need_pe(self.c)
-        inv = self.c.call("equip.list")
+        self.need_pe = need_pe(read)
+        inv = read.call("equip.list")
         self.armor = {e["owner"]: grade_of(e) for e in inv if e["type"] == "ARMOR" and e["owner"] is not None}
         self.weapon = {e["owner"]: e["id"] for e in inv if e["type"] == "WEAPON" and e["owner"] is not None}
         ms = []
         try:
-            ms = self.c.call("mission.list", all=True).get("missions") or []
+            ms = read.call("mission.list", all=True).get("missions") or []
             self.pre304 = not any(m.get("id") == schedule.L5_RESERVE["mission"] and m.get("state") == "cleared" for m in ms)
         except GameError:
             self.pre304 = True
         try:
-            agents = self.c.call("manage.state").get("agents") or []
+            agents = read.call("manage.state").get("agents") or []
         except GameError:
             agents = []
-        self._justice(agents, ms)
+        self._justice(agents, ms, read)
         self.team = noon_team(agents, self.armor, self.over.get("_noon_team"))
         self.cand_ids = frozenset(l5_candidates(agents, self.pre304, self.ctx.day))
         pd = schedule.day(self.ctx.day or 0)
@@ -1590,7 +1649,7 @@ class Workday:
         self.m704 = midnight.Fight704(self) if midnight.fight_day(pd.mission if pd else None, mission_open) else None   # 704 日打午夜
         self.hunt = bugdusk.Hunt(self) if self.m704 else None
         try:
-            self.restarts_left = max(0, RESTART_BUDGET - int((self.c.call("plan.status") or {}).get("restartsToday") or 0))
+            self.restarts_left = max(0, RESTART_BUDGET - int((read.call("plan.status") or {}).get("restartsToday") or 0))
         except GameError:
             self.restarts_left = RESTART_BUDGET
         self.can_restart = self.restarts_left > 0
@@ -1602,7 +1661,7 @@ class Workday:
         plan_ms = (((pd.mission,) if pd.mission else ()) + tuple(pd.makeup)) if pd else ()
         if 703 in plan_ms and schedule.HOLD_703:
             self.ctx.say("  703 暂停（schedule.HOLD_703）：不逼 ALEPH 出逃，三只按普通高危异想体处理，出逃且能源够就收工")
-        hm = hod10.pick_mission(ms, schedule.provoke_missions(plan_ms), self._creatures(), day_mission=pd.mission if pd else None)
+        hm = hod10.pick_mission(ms, schedule.provoke_missions(plan_ms), self._creatures(read), day_mission=pd.mission if pd else None)
         self.h10 = hm is not None
         self.h10_mission = hm or hod10.MISSION
         self.h10_mission_day = bool(pd and pd.mission == self.h10_mission)
@@ -1615,11 +1674,11 @@ class Workday:
             self.h10_done = hod10.counted_ids(ms, self.h10_mission)    # play 中途重启：已计数的不再逼（可重复的任务为空）
             names = {a["id"]: a.get("name") for a in agents}
             ags = {a["id"]: a for a in agents}
-            crs = self._creatures()
+            crs = self._creatures(read)
             metas = hod10.mission_metas(crs, self.h10_mission)
             self.h10_metas = metas   # 只有给今天任务计数的目标由击杀队打（格布拉 14 当天次元衍射变体出逃照常由普通战斗逻辑打）
             try:     # 属性数值（tank / panic_stat 要用）只在 full 里
-                fs = {a["id"]: a.get("stats") for a in self.c.call("manage.state", full=True).get("agents") or []}
+                fs = {a["id"]: a.get("stats") for a in read.call("manage.state", full=True).get("agents") or []}
                 agents = [dict(a, stats=a.get("stats") or fs.get(a["id"])) for a in agents]
             except GameError:
                 pass
@@ -1634,7 +1693,7 @@ class Workday:
                          + "、".join(f"{x.get('name')}" for x in hod10.targets(crs, set(), self.h10_mission))
                          + "；自己出来 " + "、".join(x.get("name") for x in crs if kb.HOD10.get(x.get("metaId"), {}).get("self_escape")))
             try:
-                full = self.c.call("manage.state", full=True).get("agents") or []
+                full = read.call("manage.state", full=True).get("agents") or []
                 self.h10_temper = {a["id"]: (a.get("stats") or {}).get("B") for a in full}
                 self.h10_stats = {a["id"]: a.get("stats") or {} for a in full}
             except GameError:
@@ -1648,18 +1707,21 @@ class Workday:
                 self.ctx.say(f"  {hod10.MISSIONS[self.h10_mission]['name']}：慢工（工作超时必掉计数器）"
                              + "、".join(f"{names.get(i)}(自律 {self.h10_temper.get(i)})" for i in sorted(self.h10_slow))
                              + "：只逼出逃，不派日常工作")
-        core = str((self.last or {}).get("coreSuppression") or self._core_now()) not in ("NONE", "None", "DUMMY")
+        core_name = str((self.last or {}).get("coreSuppression") or self._core_now(read))
+        core = core_name not in ("NONE", "None", "DUMMY")
+        if self.director and core_name == "CHESED":
+            self.lit_path = chesed.PATH
         if farm_day(pd, mission_open, core, self.h10):
-            self.need_pe = need_pe(self.c, farm=True)
+            self.need_pe = need_pe(read, farm=True)
         if (self.ctx.day or 0) in midnight.RABBIT_TEST.get(schedule.ACTIVE_RUN, ()) and not core and not mission_open:
-            self.rtest = midnight.RabbitTest(self, Path(self._rooms_file()).with_name(f"rabbit-test-run{schedule.ACTIVE_RUN}.txt"))
+            self.rtest = midnight.RabbitTest(self, Path(self._rooms_file()).with_name(f"rabbit-test-run{schedule.run_label()}.txt"))
         self.ctx.log(f"setup: pre304={self.pre304} noon_team={sorted(self.team)} h10={self.h10} team={self.h10_team}")
 
     def _rooms_file(self) -> str:
         from .common import LOG_DIR
-        return os.path.join(LOG_DIR, f"rooms-run{schedule.ACTIVE_RUN}.json")
+        return os.path.join(LOG_DIR, f"rooms-run{schedule.run_label()}.json")
 
-    def _load_rooms(self) -> None:
+    def _load_rooms(self, read) -> None:
         """收容室位置（metaId -> passage）跨天保存：阴这类从不做日常工作的，第一次熔毁前也知道在哪（realtime.ROOM_OF 算路程用）。"""
         realtime.ROOM_OF.clear()
         try:
@@ -1667,9 +1729,12 @@ class Workday:
                 self.room_meta = json.load(f)
         except (OSError, ValueError):
             self.room_meta = {}
-        crs = self._creatures()
+        crs = self._creatures(read)
         for i, cr in enumerate(crs if kether.active(self.last or {}) or (self.ctx.day or 0) >= 46 else []):      # 没进过的收容室（新抽的）：游戏里门在哪一看就知道
             if str(cr.get("metaId")) in self.room_meta:
+                continue
+            if self.director and cr["id"] in read.entries:
+                self.room_meta[str(cr["metaId"])] = f"{read.entries[cr['id']]}@creature"
                 continue
             try:
                 x = {k: self.c.call("reflect.get", path=f"CreatureManager.instance.creatureList[{i}].{k}", depth=0) for k in ("metadataId", "entryNodeId")}
@@ -1695,9 +1760,9 @@ class Workday:
             except OSError:
                 pass
 
-    def _core_now(self) -> str:
+    def _core_now(self, read) -> str:
         try:
-            return str(self.c.call("manage.state").get("coreSuppression") or "NONE")
+            return str(read.call("manage.state").get("coreSuppression") or "NONE")
         except GameError:
             return "NONE"
 
@@ -1705,7 +1770,7 @@ class Workday:
         """knowledge blesses（绝望骑士）：今天第一个结果"优"的人受祝福，死亡/恐慌就放它出来。他不派工、不参战，整天待在收容室。"""
         crs = {x["id"]: x for x in s.get("creatures") or [] if kb.rule(x.get("metaId")).get("blesses")}
         for a in agents:
-            if a.get("target") in crs and any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE")):
+            if a.get("target") in crs and kb.at_work(a):
                 self.bless_last[a["target"]] = a["id"]
         for cid, x in crs.items():
             if cid not in self.blessed and str(x.get("feeling")) == "GOOD" and cid in self.bless_last:
@@ -1718,9 +1783,9 @@ class Workday:
             if a.get("state") == "IDLE" and "@creature" not in str(a.get("passage")):
                 self._go(acts, taken, a, self._safe_room(a, {h.get("passage") for h in s.get("hostiles") or []}), "BLESSED")
 
-    def _creatures(self) -> list:
+    def _creatures(self, read) -> list:
         try:
-            return self.c.call("manage.state").get("creatures") or []
+            return read.call("manage.state").get("creatures") or []
         except GameError:
             return []
 
@@ -1748,9 +1813,14 @@ class Workday:
         return out
 
     # ---------- 每轮 ----------
+    def _finish_actions(self, s, acts):
+        acts = kether.guard49(s, acts)      # 所有开工路径的最后一关
+        return self.director.direct(s, acts) if self.director else acts
+
     def decide(self, s: dict, loop) -> list:
         acts, taken = [], set()
         now = s.get("playTime") or 0
+        loop.result_hook = self._note_refused   # 按钮打乱的日子由 _malkut 换成 _work_result
         if kether.active(s):
             s["day"] = self.ctx.day
             self._mist(s, now)
@@ -1765,11 +1835,15 @@ class Workday:
             s["agents"] = kb.hod_project(s.get("agents") or [], s.get("meltdownLevel") or 0)
         raw_agents = s.get("agents") or []
         self.no_fight = set()
+        same_frame = loop.extra_results[2] if self.lit_path and len(loop.extra_results) > 2 else None
         if chesed.active(s):        # 切瑟德核心：点亮的类型 ×5 乘进护甲系数，后面所有风险估计都看得见
-            lit = self._chesed_lit(s)
+            lit = self._chesed_lit(s, same_frame if self.lit_path == chesed.PATH else None)
             s["agents"] = chesed.project(raw_agents, lit)
             self.no_fight = chesed.no_fight(s.get("hostiles") or [], lit)
-        k_lit = kether.lit(self.c, s, self.ctx.day)     # 第 48 天：同样的 ×5
+        if same_frame is not None and self.lit_path == kether.LIT_PATH and kether.stage(s, self.ctx.day) == "E2":
+            k_lit = chesed.parse(same_frame)
+        else:
+            k_lit = kether.lit(self.c, s, self.ctx.day)     # 批读取失败时沿用原有兜底，包括空灯期
         if push_day and not kether.push49(s):
             s["lit"] = k_lit or frozenset()
             if s["lit"] != self.lit:
@@ -1780,12 +1854,17 @@ class Workday:
             self.no_fight = kether.no_fight(s.get("hostiles") or [], k_lit)
         for a in s.get("agents") or []:   # 收容室位置：员工做它时站在它的收容室里
             if a.get("target") is not None and "@creature" in str(a.get("passage")) and \
-                    any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE")):
+                    kb.at_work(a):
                 if self.cell_of.get(a["target"]) != a["passage"]:
                     self._learn_room(a["target"], a["passage"], s.get("creatures") or [])
         self._matrix = (loop.extra_results[0] if loop.extra_results else None) or {}
         if str(s.get("coreSuppression")) == "MALKUT" or kether.remaps(s, self.ctx.day):
             malkut.drop_special(self._matrix, self.wmap, s.get("creatures") or [])
+        else:
+            malkut.drop_special(self._matrix, None, s.get("creatures") or [])
+        for x in s.get("creatures") or []:      # 派工连着被拒的收容室先放一放，换别的做
+            if self.refused.get(x["id"], (0, 0.0))[1] > time.time():
+                x["workable"] = False
         self.max_level = max(self.max_level, s.get("meltdownLevel") or 0)
         agents = s.get("agents") or []
         lg = (s.get("meltdownLevel") or 0, s.get("meltdownGauge") or 0)
@@ -1803,24 +1882,36 @@ class Workday:
             want = 3
         if boss == "binah" and self.bin and self.bin.realtime_only() or kether.no_step(s, self.ctx.day):     # 不能暂停：不走回合式，1 倍速
             loop.calm = True
-        if kether.no_step(s, self.ctx.day):         # 速度按钮整天锁着
+        if kether.no_step(s, self.ctx.day):
             want = self.speed
+        if self.director:
+            self.cam_wait = self.director.prepare(s, loop.extra_results[1] if len(loop.extra_results) > 1 else None, loop)
+            if not kether.hands_off(self.ctx.day) and not s.get("pauseLocked") and not self.director.ending:
+                self.speed, want = s.get("speed", 1), 1
         if want != self.speed:
             acts.append(("time.speed", {"level": want}))
             self.speed = want
-        for a in agents:  # 被魅惑/控制的员工：连点唤醒
-            if not a.get("dead") and a.get("state") == "CANNOT_CONTROLL" and loop.tick % 2 == 0:
-                acts.append(("agent.click", {"agent": a["id"], "n": 6}))
-                taken.add(a["id"])
+        prog = (s.get("energy"), s.get("meltdownLevel"), s.get("meltdownGauge"))
+        if prog != self.prog[0]:
+            self.prog = (prog, now)
+        elif now - self.prog[1] >= NO_PROGRESS_S:       # 第 11 周目第 48 天：能源和槽 1700 秒没动，日志里没有一句话
+            self.prog = (prog, now)
+            st: dict = {}
+            for a in agents:
+                st[str(a.get("state"))] = st.get(str(a.get("state")), 0) + 1
+            self.ctx.say(f"  没有进展：能源 {s.get('energy') or 0:.0f}/{s.get('energyNeed')}、熔毁 L{prog[1]} 槽 {prog[2]}/{s.get('meltdownMax')} 已经 {NO_PROGRESS_S:.0f} 秒没动"
+                         f"；员工状态 {st}；敌对 {[h.get('name') for h in s.get('hostiles') or []][:6]}")
+        self._wake(s, agents, loop.tick, acts, taken)
         for a in agents:  # 刚下过命令、状态还没变的人
             if time.time() - self.t_wall.get(a["id"], 0) < 3:
                 taken.add(a["id"])
         self._hide_blessed(s, agents, acts, taken)
         seen = ((loop.extra_results[1] or {}) if len(loop.extra_results) > 1 else {}).get("creaturesInView")
-        cam_on, self.cam_wait = camera_lock(s.get("creatures") or [], seen)
-        cam_away = {x["id"] for x in s.get("creatures") or [] if kb.rule(x.get("metaId")).get("camera_away")}
-        if cam_on is not None and (self.cam_wait or cam_away & set(seen or [])):     # 幸灾乐祸也在设施里：默认镜头两只都拍到，收近到只拍穿刺乐园
-            acts.append(("camera.move", {"creature": cam_on, "ortho": CAMERA_ORTHO}))
+        if not self.director:
+            cam_on, self.cam_wait = camera_lock(s.get("creatures") or [], seen)
+            cam_away = {x["id"] for x in s.get("creatures") or [] if kb.rule(x.get("metaId")).get("camera_away")}
+            if cam_on is not None and (self.cam_wait or cam_away & set(seen or [])):     # 幸灾乐祸也在设施里：默认镜头两只都拍到，收近到只拍穿刺乐园
+                acts.append(("camera.move", {"creature": cam_on, "ortho": CAMERA_ORTHO}))
         # 熔毁
         guard = escape_guard(s.get("creatures") or [], self.zero_day)
         if guard["rh"] != self.rh_last:
@@ -1841,6 +1932,8 @@ class Workday:
             # L10 满了还差能源：一只爆掉扣 50，每满一槽来 8 只，不解就永远补不满 -> 没人站的也派人去
             waiting = waiting | (set(self.stage) if self.l10_full else {x["id"] for x in s.get("creatures") or []})
         bkeep, bteam = self._binah_pre(s, agents, hostiles) if boss == "binah" else (set(), set())
+        if self.director:
+            waiting = waiting | self.cam_wait
         for cmd, args in handle_meltdowns(self.c, s, exclude=taken | melt_locked(self.locked, now) | bteam,
                                           can_end=self.can_end and not core_active(s), sef_of_passage=self.sef_of,
                                           skip_creatures=set(self.h10_melt_skip) | waiting | bkeep | self.fix.rb.closed(s.get("creatures") or [])):
@@ -1883,11 +1976,13 @@ class Workday:
             self.ctx.say(f"  熔毁 c{r['creature']} 改派（原处理人{'卡住' if r.get('kind') == 'stuck' else '赶不到'}"
                          f"{'，已 work.cancel' if r.get('cancel') else ''}）：{r['why']}")
         realtime.RESCUED.clear()
+        if push_day:
+            self.fix.contact_shields(s, agents, acts, now)
         self._bullets(s, agents, acts, now)
         if boss == "red":       # 格布拉核心：只打红雾，不派日常（P4 除外）
-            return self._red_day(s, agents, hostiles, acts, taken)
+            return self._finish_actions(s, self._red_day(s, agents, hostiles, acts, taken))
         if boss == "binah":     # 比纳核心：只解熔毁、打她，不派日常
-            return self._binah_day(s, agents, hostiles, acts, taken)
+            return self._finish_actions(s, self._binah_day(s, agents, hostiles, acts, taken))
         evade = None            # 第 47 天躲着调律者做工作：他们所在的走廊
         khold = False           # 科特尔日：ALEPH 在外、人还没回好，先全员回血
         dk = dusk.dusk_kind(hostiles)
@@ -1903,7 +1998,7 @@ class Workday:
             dusk_fight, self.amber_push = False, True
             fh = [h for h in hostiles if h.get("kind") != "ordeal"]
         if kether.active(s) and self.fix.falling(hostiles, now) and not hostiles:
-            return acts
+            return self._finish_actions(s, acts)
         self.kgroup = {}
         near = [h for h in hostiles if h.get("passage") not in self.shut] if push_day else hostiles     # 红雾走廊里的不去打
         for h in kether.alephs(hostiles) if kether.active(s) else []:
@@ -1925,7 +2020,7 @@ class Workday:
                     self._go(acts, taken, a, self.fix.shelter(a, kether.fixers(hostiles), evade), "EVADE-OUT")
             if self.burst_since is None:
                 big = self._hostiles(s, agents, [h for h in near if not kether.is_fixer(h)], acts, taken)
-        elif kether.claw(hostiles):
+        elif kether.claw(hostiles) and not kether.evading(s):
             self.claw.step(s, agents, hostiles, acts, taken)
             fh = [h for h in fh if h.get("ordealType") != "FixerClaw"]
             big = self._hostiles(s, agents, fh, acts, taken)
@@ -1954,7 +2049,7 @@ class Workday:
                 if a["id"] not in taken and redmist.alive(a) and not dusk.busy_state(a) and kether.Fixers.health(a) < kether.ALEPH_READY:
                     self._go(acts, taken, a, self.fix.rest_room(a, [], {h.get("passage") for h in hostiles}), "ALEPH-REST")
                     taken.add(a["id"])
-            return acts
+            return self._finish_actions(s, acts)
         healing = not dusk_fight and not self.amber_push and not chesed.active(s) and self._dusk_heal(s, agents, hostiles, acts, taken)
         if self.m704 and not mk and not healing:
             self.m704.pre(s, agents, acts, taken)
@@ -1964,7 +2059,7 @@ class Workday:
         # 镜头：幸灾乐祸在画面里时移开
         cam = set(((loop.extra_results[1] or {}) if len(loop.extra_results) > 1 else {}).get("creaturesInView") or [])
         away = {x["id"] for x in s.get("creatures") or [] if kb.rule(x.get("metaId")).get("camera_away")}
-        if cam & away and not any(kb.rule(x.get("metaId")).get("camera_on") for x in s.get("creatures") or []):
+        if not self.director and cam & away and not any(kb.rule(x.get("metaId")).get("camera_on") for x in s.get("creatures") or []):
             acts.append(("camera.move", {"x": 300, "y": 300, "ortho": 5}))
         # 日常派工
         escaped = [h for h in hostiles if h.get("kind") == "creature" and "@creature" not in str(h.get("passage"))
@@ -1989,19 +2084,25 @@ class Workday:
             self.ctx.say(f"  马库特：熔毁 L{s.get('meltdownLevel')} 槽 {s.get('meltdownGauge')}/{s.get('meltdownMax')}，下一次熔毁打乱按钮，停派日常工作留人探")
         elif not mk_hold:
             self.mk_hold_said = False
+        gate = [k for k, v in (("出逃", escaped and evade is None), ("今天不派日常", self.over.get("_no_normal_work")), ("加班暂缓", self.ot_hold), ("逼出逃日", h10_mode),
+                               ("打黄昏", dusk_fight), ("回血", healing), ("紫色黎明", purple), ("等打乱按钮", mk_hold),
+                               ("打调律者", kether.fixers(hostiles) and evade is None and not self.fix.regroup or kether.claw(hostiles) and evade is None)) if v]
+        offered, cut = 0, []
         if (not escaped or evade is not None) and not self.over.get("_no_normal_work") and not self.ot_hold and not h10_mode \
                 and not dusk_fight and not healing and not purple and not mk_hold \
-                and not (kether.fixers(hostiles) and not self.fix.regroup and evade is None or kether.claw(hostiles)):     # 打完调律者再推熔毁：下一档考验别叠上来
+                and not (kether.fixers(hostiles) and not self.fix.regroup and evade is None or kether.claw(hostiles) and evade is None):     # 打完调律者再推熔毁：下一档考验别叠上来
             M = (loop.extra_results[0] if loop.extra_results else None) or {}
             rejects: list = []
             locked = {a: c for a, (c, until) in self.locked.items() if until > now}
             # 提法列特核心日：L8 只开到槽差 1 格（push_room），之后由 _burst 站位齐射；齐射后到过关都用放宽的风险门槛
             room = None if self.burst_fired else midnight.push_room(s, self._inflight(s), self.midnight_seen)
             relax = self.burst_fired and midnight.rush(s)
-            e_min = None
+            e_min = e_hi = None
             if self.ctx.day in (47, 48, 49) and (s.get("energy") or 0) < (s.get("energyNeed") or 0):
                 self.job_t = now if self.job_t is None or self._inflight(s) and not push_day else self.job_t
                 e_min = kether.E48 - kether.E48_DROP * (now - self.job_t) if push_day else kether.energy_min(now - self.job_t, s.get("meltdownLevel") or 1)
+            if self.ctx.day == 47 and not push_day and e_min is not None:
+                e_hi, e_min = e_min, kether.E_FLOOR
             lv = s.get("meltdownLevel")
             if kether.no_recover(s) and self.keth_full != lv and kether.fill_room(s, False) == 0:     # 回不了血：只等手上的活做完，再开最后几个
                 self.keth_wait = now if self.keth_wait is None else self.keth_wait
@@ -2055,32 +2156,41 @@ class Workday:
                              blocked_sefiras=big["sefiras"] | roam_sefiras(hostiles, self.sef_of) | (self.rtest.closed if self.rtest else set()),
                              same_dept=bool(roamers(hostiles)), guard=guard,
                              local=dict(self.cell_of) if self.amber_push else None, train_p=self.p_gap,
-                             energy=e_min, extra=kether.extra_jobs(s) if e_min is not None else frozenset(),
+                             energy=e_min, extra=kether.extra_jobs(s) if e_min is not None else frozenset(), risk_cache=self.risk_cache,
                              l5_mult=(TRAIN_L5_MULT_DUSK if scarce else TRAIN_L5_MULT) if self.train else 1.0)
             if scarce and (s.get("energy") or 0) >= (s.get("energyNeed") or 1e9):
                 jobs = train_newbies(jobs, agents, s.get("creatures") or [], self.need_pe)
+            if e_hi is not None:
+                yields = {x["id"]: wv.cubes(kb.codex().get(x.get("metaId")) or {}) for x in s.get("creatures") or []}
+                jobs = kether.prefer(jobs, lambda j: j[3] * yields.get(j[1], 0), e_hi, self._inflight(s))
+            offered = len(jobs)
             if self.ctx.day in (47, 48, 49) and room and evade is None and self._prepos(s, pool, M, acts, taken, now):
                 jobs = []
+                cut.append("就位")
             if jobs:
                 self.job_t = now
             if room is not None and self.ctx.day == 46:
                 jobs = kether.fill_order(jobs, {a["id"]: a for a in agents}, self.keth_full == s.get("meltdownLevel"))
             if imminent:
-                jobs = dawn_trickle(jobs, agents)
+                n0, jobs = len(jobs), dawn_trickle(jobs, agents)
+                if n0 and not jobs:
+                    cut.append("黎明前细流")
             if room is not None:
-                jobs = [] if self.burst_since is not None else jobs[:room]
+                n0, jobs = len(jobs), [] if self.burst_since is not None else jobs[:room]
+                if n0 and not jobs:
+                    cut.append("齐射站位" if self.burst_since is not None else f"熔毁槽只让开 {room} 个")
             if self.h10 and not self.h10_cleared and self.h10_slow:
                 # 慢工逼出逃日放慢日常派工（hod10.H10_PACE）：5 次必须同一天打完，一轮（2 次慢工作 + 打死）约 150–180 秒；
                 # 第 34 天日常全速，t=360 就到 L6 上限，只来得及 1 次
                 working = sum(1 for a in agents if a["id"] not in self.h10_slow
-                              and any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE")))
+                              and kb.at_work(a))
                 jobs = jobs[:max(0, hod10.H10_PACE - working)]
             if self.h10 and not self.h10_cleared:
                 # 逼出逃日到了上限那一级：日常工作也占槽，最多开到槽差 1 格（必须补能源时至少 1 个）
                 room = hod10.gauge_room(s.get("meltdownLevel"), s.get("meltdownGauge"), s.get("meltdownMax"), self.plan_cap)
                 if room is not None:
                     jobs = jobs[:max(0 if self._inflight(s) else 1, room - self._inflight(s))]
-            tr = schedule.train_room(s, self._inflight(s), self.ctx.day) if self.train else None
+            tr = schedule.train_room(s, self._inflight(s) + self._just_started(s, now), self.ctx.day) if self.train else None
             if tr is not None:      # 再满一格就出午夜：剩下的几份先给还不到 L5 的人（pick_work 已按分数排好）
                 jobs = jobs[:tr]
             nr = noon_room(s, self._inflight(s), self.ptype, any(str(o).endswith("Noon") for o in self.ordeals), self.ctx.day) if self.train else None
@@ -2116,6 +2226,7 @@ class Workday:
             taken = taken | {j[0] for j in jobs}
             if evade is not None:
                 self.fix.hide_idle(agents, hostiles, acts, taken, evade)
+        self._watchdog(s, agents, acts, now, gate, offered, cut)
         if mk and not (self.m704 and self.m704.fighting):      # 704 在打：等候的人归 Fight704 管。两处一起派，人在走廊里来回折返（第 8 周目第 37 天死 3 人）
             ags = {a["id"]: a for a in agents}
             hpass = {h.get("passage") for h in hostiles}
@@ -2142,7 +2253,7 @@ class Workday:
             acts = [a for a in acts if a[0] != "camera.move"]
         if push_day:
             acts = kether.mist_guard(acts, s, self.shut, self.sef_of, self.cell_of, self._placed)
-        return self.m704.guard(acts, s) if self.m704 else acts
+        return self._finish_actions(s, self.m704.guard(acts, s) if self.m704 else acts)
 
     def _mist(self, s, now: float) -> None:
         """第 48 天：记红雾站的走廊（kether.mist_shut）；她出来后格布拉的主房间不当回血房间。"""
@@ -2193,10 +2304,29 @@ class Workday:
         self.bin.step(s, agents, hostiles, acts, taken)
         return acts
 
-    def _chesed_lit(self, s) -> frozenset:
+    def _wake(self, s, agents, tick, acts, taken):
+        """樱花、寄生树、小王子都要在运行中点五次。第一帧就点，仍受控时每游戏秒至多再发一批。"""
+        now = s.get("playTime") or 0
+        for a in agents:
+            if a.get("dead") or a.get("state") != "CANNOT_CONTROLL":
+                if self.director:
+                    self.click_at.pop(a["id"], None)
+                continue
+            i = a["id"]
+            if self.director:
+                taken.add(i)
+                if s.get("gameState") == "PAUSE" or now - self.click_at.get(i, -99) < 1:
+                    continue
+                self.click_at[i] = now
+            elif tick % 2:
+                continue
+            acts.append(("agent.click", {"agent": i, "n": 6}))
+            taken.add(i)
+
+    def _chesed_lit(self, s, same_frame=None) -> frozenset:
         """现在 ×5 的伤害类型（每轮读一次；读不到时沿用上次，从没读到过按全部点亮算）。"""
         try:
-            lit = chesed.parse(self.c.call("reflect.get", path=chesed.PATH, depth=1))
+            lit = chesed.parse(same_frame if same_frame is not None else self.c.call("reflect.get", path=chesed.PATH, depth=1))
         except GameError as e:
             lit = self.lit
             if not self.lit_err:
@@ -2269,7 +2399,28 @@ class Workday:
             self.ctx.log(f"MALKUT drop a{aid} -> c{cid} {w}: mapping unknown and not safe for every unknown work")
         return out
 
+    REFUSED_HOLD = 60.0     # 秒 × 连续被拒次数，最多 5 倍
+
+    def _note_refused(self, action, result) -> None:
+        """同一间收容室连着两次派不进去（或按到特殊按钮）就停派一段时间：不然每次都挑中同一间，别的房间全闲着。"""
+        if action[0] != "agent.work":
+            return
+        cid, res = action[1].get("creature"), result.get("result")
+        err = str(result.get("error") or "")
+        bad = not result.get("ok") or isinstance(res, dict) and bool(res.get("special"))
+        if bad and err and not ("did not open" in err or "special action" in err):
+            return      # 人的问题（不空闲、刚被别处派走），不怪收容室
+        if not bad:
+            self.refused.pop(cid, None)
+            return
+        n = self.refused.get(cid, (0, 0.0))[0] + 1
+        hold = self.REFUSED_HOLD * min(n - 1, 5)
+        self.refused[cid] = (n, time.time() + hold)
+        if hold:
+            self.ctx.say(f"  收容室 c{cid} 连续 {n} 次派不进去：停派 {hold:.0f} 秒，换别的（{result.get('error') or '特殊按钮'}）")
+
     def _work_result(self, action, result) -> None:
+        self._note_refused(action, result)
         if action[0] != "agent.work" or not result.get("ok"):
             return
         res = result.get("result") or {}
@@ -2520,7 +2671,7 @@ class Workday:
             here = self.sef_of.get(h.get("passage")) or h.get("sefira")
             go = []
             for a in agents:
-                if a.get("dead") or a.get("panic") or any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE", "CANNOT")):
+                if a.get("dead") or a.get("panic") or kb.at_work(a, "CANNOT"):
                     continue
                 t = 0.0 if a.get("passage") == h.get("passage") else realtime.passage_travel_s(a, h.get("passage"), self.sef_of)
                 role = hod10.orchestra_role(a, out_s, 30.0 if t is None else t) if a["id"] in team else "leave"
@@ -2620,7 +2771,7 @@ class Workday:
                 self.ctx.say(f"  {label}：熔毁 L{s.get('meltdownLevel')} 槽 {s.get('meltdownGauge')}/{s.get('meltdownMax')}，"
                              f"不再逼出逃（计数 {self.h10_count}）")
             return False
-        busy_c = {a.get("target") for a in agents if "MANAGE" in str(a.get("state")).upper() or "WORK" in str(a.get("state")).upper()}
+        busy_c = {a.get("target") for a in agents if kb.at_work(a)}
         M = (self._matrix or {})
         # 703 各只的队可以重叠（teams shared）：只排除这一只的队，不然 16 人全在某一队里就没人去放
         crew = set(self.h10_teams.get(tg[0].get("metaId")) or ()) if hod10.MISSIONS[self.h10_mission].get("shared_teams") and tg \
@@ -2696,6 +2847,8 @@ class Workday:
     def _bullets(self, s, agents, acts, now) -> None:
         b = s.get("bullets") or {}
         n = b.get("current") or 0
+        if kether.push_day(s):
+            n -= sum(c == "bullet.fire" for c, _ in acts)
         if recover_blocked(s):   # 聂扎克核心：回复子弹无效，别浪费
             return
         unlocked = set(b.get("unlocked") or [])
@@ -2714,7 +2867,9 @@ class Workday:
         keep = hod10.bullet_reserve(s, s.get("creatures") or [], self.h10_done) if self.h10 and not self.h10_cleared else 0
         if self.red and redmist.boss(hs):
             keep = max(keep, self.red.bullets_keep())
-        keep = max(keep, self.fix.bullets_keep(hs))     # 红调律者活着：留给激光的红盾
+        # 49 齐射后一直躲，Fixers.evade 不调用 laser，留给激光的弹药用不上。
+        if not (kether.push49(s) and self.burst_fired and kether.evading(s)):
+            keep = max(keep, self.fix.bullets_keep(hs))
         drain = any(all_hands(h) and "@creature" not in str(h.get("passage")) for h in hs)
         if drain:
             # 全设施白伤在打：精神比例最低的先上白盾（挡 50 白伤 15 秒，比精神子弹 +25 划算），不留子弹
@@ -2761,9 +2916,10 @@ class Workday:
             fs.sort(key=lambda a: self.sef_of.get(a.get("passage")) != self.sef_of.get(h.get("passage")))
             for a in fs[:2]:
                 acts.append(("agent.suppress", {"agent": a["id"], "target": h["id"]}))
+                decision(self, acts[-1], "wake_panic")
                 taken.add(a["id"])
         # 正午以上 / WAW+ 出逃：L1–2 和不参战的人躲进本部门没有敌人的收容室
-        if big:
+        if big and not (kether.push_day(s) and any(h.get("metaId") == kether.RED_HOOD for h in big)):
             if "RESIST_R" in set((s.get("bullets") or {}).get("unlocked") or []) and ("rr", s.get("meltdownLevel")) not in self.bullet_t \
                     and not (self.h10 and not self.h10_cleared and hod10.bullet_reserve(s, s.get("creatures") or [], self.h10_done)):
                 self.bullet_t[("rr", s.get("meltdownLevel"))] = 1
@@ -2864,7 +3020,7 @@ class Workday:
         drop = {h.get("passage") for h in big if not_yet_landed(h)}
         for a in agents:
             if drop and a.get("passage") in drop and a["id"] not in taken and not a.get("dead") and not a.get("panic") \
-                    and "WORK" not in str(a.get("state")).upper():
+                    and not (kb.at_work(a) and "@creature" in str(a.get("passage"))):
                 here = self.sef_of.get(a.get("passage"))
                 rooms = [p for p in list(self.iso.get(here) or []) + list(self.iso.get(a.get("sefira")) or []) if p not in hpass]
                 room = nearest_room(a, rooms, self.sef_of)
@@ -2900,7 +3056,7 @@ class Workday:
             fighting = set(engaged_fighters(agents, hostiles))
             for a in agents:
                 if a["id"] in taken or a["id"] in fighting or a.get("dead") or a.get("panic") \
-                        or any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE", "OBSERVE")):
+                        or kb.at_work(a, "OBSERVE"):
                     continue
                 if (self.sef_of.get(a.get("passage")) or a.get("sefira")) not in birds:
                     continue
@@ -2983,11 +3139,12 @@ class Workday:
                     self._go(acts, taken, a, post, "KEEPER")
 
     def _go(self, acts, taken, a, dest, why) -> None:
-        """agent.move，同一人 20 秒内不重发同一目的地（每次重发都会打断走路）。"""
+        """agent.move，同一人 20 秒内不重发同一目的地（每次重发都会打断走路）。人正在镇压 = 之前的移动已经被镇压命令顶掉，要重发
+        （第 10 周目第 46 天第 2 次：躲爪的大招，4 秒前发过同一目的地，38 人站在走廊里 14 秒没动，死 24 人）。"""
         if not dest or a.get("passage") == dest:
             return
         last = self.go_t.get(a["id"])
-        if last and last[0] == dest and time.time() - last[1] < 20:
+        if last and last[0] == dest and time.time() - last[1] < (1 if "SUPPRESS" in str(a.get("state")) else 20):
             taken.add(a["id"])
             return
         self.go_t[a["id"]] = (dest, time.time())
@@ -3199,7 +3356,7 @@ class Workday:
         t0 = self.prepos.setdefault(lv, now)
         crs = [x for x in s.get("creatures") or [] if x["id"] in self.cell_of and not (k48 and x.get("metaId") in kether.AVOID48)]
         plan = pick_work(agents, crs, self.fix.reachable(agents, M, set(), self.cell_of, 90.0), need_pe=self.need_pe, over=self.over, taken=taken,
-                         worked_level={}, meltdown_level=lv, locked={}, energy=5.0) if t0 == now else []
+                         worked_level={}, meltdown_level=lv, locked={}, energy=5.0, risk_cache=self.risk_cache) if t0 == now else []
         ags = {a["id"]: a for a in agents}
         if plan:
             self.ctx.say(f"  就位 t={now:.0f}（L{lv} 槽满前）：" + "、".join(f"{ags[a]['name']}→{c}" for a, c, _, _ in plan))
@@ -3270,6 +3427,7 @@ class Workday:
                     and now - self.bullet_t.get(("h", a["id"]), -99) > 12:
                 acts.append(("bullet.fire", {"type": "RECOVER_HP", "target": a["id"], "kind": "agent"}))
                 self.bullet_t[("h", a["id"])] = now
+                decision(self, acts[-1], "dusk.heal", hp=a.get("hp"), maxHp=a.get("maxHp"))
                 n -= 1
             if a["id"] not in taken and a.get("state") == "IDLE":
                 self._go(acts, taken, a, self._heal_room(a, hpass), "PRE-DUSK-HEAL")
@@ -3291,6 +3449,13 @@ class Workday:
             self.t_wall[i] = time.time()
             acts.append(("agent.move", {"agent": i, "passage": psg}))
             self.ctx.log(f"BIRD a{i} L{ags[i].get('level')} -> {psg}（让惩戒鸟啄完回家）")
+
+    def _just_started(self, s: dict, now: float) -> int:
+        """刚变成 WORKING 不到 GAUGE_LAG 秒的异想体数：异想体先变 WORKING，槽过一会儿才 +1，这中间它既不算在路上、也不在槽里
+        （第 10 周目第 27 天 t=608：7 份已开工、槽还是 6 份的数，多派一份，L8 满了出绿色午夜）。"""
+        cur = {x["id"] for x in s.get("creatures") or [] if "WORK" in str(x.get("state")).upper()}
+        self.work_since = {i: self.work_since.get(i, now) for i in cur}
+        return sum(1 for t in self.work_since.values() if now - t < GAUGE_LAG)
 
     @staticmethod
     def _inflight(s: dict) -> int:
@@ -3317,6 +3482,30 @@ class Workday:
         if done:
             return self.c.call("day.end", force=True, reason=f"任务 {sd.mission} 进度 {done}，收工时（OnStageEnd）才结算（第 {self.ctx.day} 天）")
         return self.c.call("day.end")
+
+    def _watchdog(self, s, agents, acts, now, gate, offered, cut) -> None:
+        """停摆看门狗：该派工作却连续 IDLE_S 游戏秒没有一个人在工作 -> 记下是哪道闸门挡的，把派工自己记的等待状态清掉重算。
+        不越过规则：派谁、槽能不能再推、能不能取消都照旧判。有意停派的（gate、就位、齐射站位，各有自己的上限）等到 NO_PROGRESS_S 才报，不动它们的状态；
+        停派结束后重新计时，不把回血的时间算进来。等待只判成已到期，不清空：清空会让它从头再等一遍。"""
+        gate = gate + [c for c in cut if c in ("就位", "齐射站位")]
+        if self.idle_held and not gate:
+            self.idle_t = None
+        self.idle_held = bool(gate)
+        self.idle_t = None if any(c == "agent.work" for c, _ in acts) else idle_since(s, agents, self.idle_t, now)
+        if self.idle_t is None or now - self.idle_t < (NO_PROGRESS_S if gate else IDLE_S):
+            return
+        lv = s.get("meltdownLevel")
+        n: dict = {}
+        for a in agents:
+            n[str(a.get("state"))] = n.get(str(a.get("state")), 0) + 1
+        why = "、".join(gate or cut) or ("选不出合格的人" if not offered else "未知")
+        self.ctx.say(f"  停摆 t={now:.0f}：{now - self.idle_t:.0f} 秒没有人在工作（能源 {s.get('energy') or 0:.0f}/{s.get('energyNeed')}，L{lv} 槽 {s.get('meltdownGauge')}/{s.get('meltdownMax')}）；"
+                     f"原因：{why}；可派 {offered} 个；员工 {n}" + ("" if gate else "；等待一律按到期重算"))
+        emit(self.c, "watchdog", why=why, gate=gate, cut=cut, offered=offered, states=n, keth=[self.keth_full, self.keth_wait], prepos=dict(self.prepos), idle=now - self.idle_t)
+        self.idle_t = now
+        if not gate:
+            self.keth_wait = None if self.keth_wait is None else -1e9
+            self.reroll_t = None if self.reroll_t is None else -1e9
 
     def _kit_observe(self, s, agents, acts, taken) -> None:
         """904 要设施里的工具也观察到 4 级：knowledge 里标了 daily_safe_field 的一次性工具，每天只用没有风险的那几次（读它自己的计数）。
@@ -3345,6 +3534,9 @@ class Workday:
             self.ctx.say(f"  工具观察（904）t={now:.0f}：{a.get('name')} 用 {x.get('name')}（今天没有风险的次数内）")
             return
 
+    def _train_limit(self, s: dict) -> float:
+        return schedule.train_seconds(self.ctx.day, None, [a.get("level") or 0 for a in s["agents"] if not a.get("dead")])
+
     def _train_wrap(self, s: dict, now: float) -> bool:
         """练级日 L8 的槽只剩 1 格（schedule.train_room）：等手上的工作做完（最多 60 秒，经验不白丢）就收工。"""
         if schedule.train_room(s, 0, self.ctx.day) != 0:
@@ -3356,7 +3548,7 @@ class Workday:
     def _loss(self, s: dict, core: bool) -> str | None:
         """第 9 周目的普通日死了人：先停下（退出码 3）查原因，再决定用重开还是接着打（再跑 play day 就是接着打，死者算进 dead0）。
         丢了 ALEPH 装备的话 903 凑不齐，说明里标出来。没有重开额度、核心日、科特尔日不停。"""
-        if schedule.ACTIVE_RUN != 9 or core or kether.active(s) or self.dead0 is None or not self.can_restart or (self.ctx.day or 0) < 21:
+        if schedule.ACTIVE_RUN < 9 or core or kether.active(s) or self.dead0 is None or not self.can_restart or ((self.ctx.day or 0) < 21 and schedule.ACTIVE_RUN == 9):
             return None
         dead = [a for a in s.get("agents") or [] if a.get("dead") and a["id"] not in self.dead0]
         # 恐慌或失控超过 LOST_S 秒叫不醒的人，收工时一样会死（第 22 天路易斯）。进程启动时就这样的不算：停过一次、决定接着打的
@@ -3369,6 +3561,12 @@ class Workday:
             return None
         gears = lambda a: (self.armor.get(a["id"], 0), grade_of(hod10.weapon_info(self.weapon.get(a["id"]))))
         today = [a for a in s.get("agents") or [] if a.get("dead")] + [a for a in dead if not a.get("dead")]    # 含停过一次之前死的
+        if loss_go_on(len(today)):
+            said = {a["id"] for a in dead} - self.loss_said
+            if said:
+                self.loss_said |= said
+                self.ctx.note(f"t={now:.0f} 死人（不停，今天共 {len(today)} 人）：" + "、".join(f"{a.get('name')}(L{a.get('level')})" for a in dead if a["id"] in said))
+            return None
         return "死人：" + "、".join(f"{a.get('name')}(L{a.get('level')}，装备最高 {max(gears(a))} 级)" for a in dead) + \
             "；" + loss_verdict(len(today), [g for a in today for g in gears(a)], self.ctx.day)
 
@@ -3393,6 +3591,13 @@ class Workday:
         loss = self._loss(s, core)
         if loss:
             self.stuck_reason = loss
+            return True
+        if self.claw.stuck:
+            reason = "爪的大招引导超时，仍处于无敌阶段"
+            if self.can_restart:
+                self.fail_reason = reason
+            else:
+                self.stuck_reason = reason
             return True
         if kether.wipe_risk(s, self.ctx.day, alive, self.n0):   # 第 47–49 天死光 = 坏结局，本周目结束
             if self.can_restart:
@@ -3436,7 +3641,17 @@ class Workday:
         v704 = self.m704.verdict(s) if self.m704 else None   # 704 日：打午夜中不收工；重开 / 强制收工
         if v704 is not None:
             return v704
-        why = midnight.green_restart(midnight.midnight_kind(s.get("hostiles") or []), s, self._inflight(s), self.can_restart)
+        mk = midnight.midnight_kind(s.get("hostiles") or [])
+        if mk and energy >= need and not core and not self.m704 and not kether.active(s):       # 普通日不打午夜：能源够了马上收工，不重打
+            self.ctx.note(f"午夜 {mk} t={now:.0f}：不该出来（熔毁槽多推了一格），能源已达标，马上收工")
+            self.end_reason = f"午夜 {mk} 出来，能源达标收工（日常工作 {sum(self.work_count.values())} 次）"
+            try:
+                self._day_end()
+                return True
+            except GameError as e:
+                self.ctx.note(f"day.end 被拒绝：{e}")
+                self.end_reason = None
+        why = midnight.green_restart(mk, s, self._inflight(s), self.can_restart)
         if why and not (self.burst_t is not None and now - self.burst_t < midnight.BURST_SETTLE):
             self.fail_reason = why
             return True
@@ -3550,7 +3765,7 @@ class Workday:
         if go_on and self.overtime == "plan" and self.plan_cap is not None and (s.get("meltdownLevel") or 0) >= self.plan_cap:
             go_on = False
             self.ctx.log(f"plan cap {self.plan_cap} reached (schedule.effective_cap)")
-        if go_on and self.train and now >= schedule.TRAIN_SECONDS:
+        if go_on and self.train and now >= self._train_limit(s):
             go_on, self.train_done = False, True
         if go_on and self.train and self._train_wrap(s, now):
             self.end_reason = f"能源达标收工（L8 槽 {g}/{mx}，再满就出午夜；日常工作 {sum(self.work_count.values())} 次）"
@@ -3601,7 +3816,7 @@ class Workday:
         if ot_stall:
             why = f"加班停滞：熔毁 L{lv} 槽 {g}/{mx} {OT_STALL_S:.0f} 秒没动"
         elif self.train_done:
-            why = f"练级日 {schedule.TRAIN_SECONDS:.0f} 秒到点，日常工作 {sum(self.work_count.values())} 次"
+            why = f"练级日 {self._train_limit(s):.0f} 秒到点，日常工作 {sum(self.work_count.values())} 次"
         elif self.overtime == "yes" and self.ot_level is not None and (s.get("meltdownLevel") or 0) >= self.ot_level:
             why = f"--ot-level {self.ot_level} 已到"
         elif self.overtime != "plan":
@@ -3638,11 +3853,30 @@ class Workday:
         return False
 
     def run(self) -> dict:
+        if not show_mode():
+            return self._run()
+        from .common import LOG_DIR
+        run = schedule.run_label()
+        path = os.path.join(LOG_DIR, f"run{run}-day{self.ctx.day}.view.jsonl")
+        started = self.ctx.try_call("view.start", show=True, path=path, run=run, attempt=self.ctx.attempt or 1)
+        if not started:
+            self.ctx.note("画面采样未开启，请检查插件版本和 logs/play 路径")
+        try:
+            return self._run()
+        finally:
+            if started:
+                stats = self.ctx.try_call("view.stop")
+                if not stats or stats.get("error") or not stats.get("samples"):
+                    self.ctx.note(f"画面采样异常：{stats}")
+
+    def _run(self) -> dict:
         realtime.LAST_WORKER.clear()     # 快乐泰迪的 lastAgent 每天开工重置（OnStageStart）
         realtime.TIER_FLOOR.clear()
         realtime.DISPATCHED.clear()      # 大蘑菇的连续工作、workStack 每天开工重置（YoungPrince.OnStageStart / ParamInit）
+        off = kether.hands_off(self.ctx.day) or show_mode()
+        if show_mode() and self.ctx.day not in (48, 49, 50):
+            self.ctx.try_call("time.speed", level=1)  # 接管时先回一档，再读地图和装备
         self.setup()
-        off = kether.hands_off(self.ctx.day)
         if not off:
             try:
                 self.c.call("time.speed", level=3)
@@ -3656,15 +3890,27 @@ class Workday:
             self.max_seconds = max(self.max_seconds, 3 * 2700)
         if "BINAH" in cores or self.ctx.day == 49:      # 905 蒙特卡洛平均 65 游戏分钟，没有时间限制，别在她快死时停下
             self.max_seconds = max(self.max_seconds, 5 * 2700)
+        camera = {"show": True, "layout": not self.director.rooms} if self.director else {}
+        extra = [("work.matrix", {}), ("camera.get", camera)]
+        if self.lit_path:
+            extra.append(("reflect.get", {"path": self.lit_path, "depth": 1}))
         loop = HybridLoop(self.c, step=self.step, period=0.5, end_on_quota=False, meltdowns=False,
-                          extra=[("work.matrix", {}), ("camera.get", {})], max_seconds=self.max_seconds,
+                          extra=extra, max_seconds=self.max_seconds,
                           log=self.ctx.log)
         self.loop = loop
         loop.full_state = self.train       # stat_weight 要四项数值（练满 100 的不再练）
         reason = "error"
+        tb = schedule.turbo(self.ctx.day)
+        if tb:
+            r = self.c.turbo(True, **tb)
+            self.ctx.log(f"turbo {r}")
         try:
             reason = loop.run(self.decide, self.stop)
         finally:
+            if tb:
+                r = self.c.turbo(False)
+                if r:
+                    self.ctx.say(f"  加速：模拟 {r.get('fps')} 帧，平均 {r.get('speedup')} 倍（{r.get('gameSeconds')} 游戏秒用 {r.get('wall')} 秒，等操控器 {(r.get('heldMs') or 0) / 1000:.0f} 秒）")
             if not off and (reason not in ("stop", "not-in-workday", "all-dead") or self.stuck_reason):
                 try:
                     self.c.call("time.pause")   # 不要把工作日留在 3 倍速里无人看管
@@ -3691,7 +3937,10 @@ class Workday:
         elif reason == "not-in-workday" and self.quota_at is None:
             status = "failed"
             self.fail_reason = "工作日意外结束"
-        causes = death_causes(self.c, self.deaths)
+        for a in lost_at_end(s.get("agents") or []) if status == "ended" else []:
+            self.ctx.say(f"  收工检查：{a.get('name')}（L{a.get('level')}）收工时还在{'恐慌' if a.get('panic') else '失控'}，明天开工前核对状态")
+        end_state = s if status == "ended" and reason == "not-in-workday" and kether.push_day(s) else None
+        causes = death_causes(self.c, self.deaths, end_state)
         return {"status": status, "reason": self.fail_reason or self.stuck_reason or self.end_reason or reason, "deaths": causes,
                 "escapes": self.escapes, "ordeals": self.ordeals, "energy": s.get("energy"), "energyNeed": s.get("energyNeed"),
                 "meltdownLevel": self.max_level, "quotaAt": self.quota_at,
@@ -3721,7 +3970,7 @@ def _farm_day(pd, mission_open: bool, core: bool, h10: bool) -> bool:
     """今天能不能做 knowledge farm 的异想体（绝望骑士）：没有核心、不打逼出逃任务（703）、加班上限到不了黄昏/午夜。
     那些日子死人多，受祝福的人一死它就出逃。
     第 9 周目第 40 天以后一律不做：绝望骑士是收来放着的（extract_risk 100048），E.G.O 不缺。"""
-    if schedule.ACTIVE_RUN == 9 and (getattr(pd, "day", None) or 0) >= 40:
+    if schedule.ACTIVE_RUN >= 9 and (getattr(pd, "day", None) or 0) >= 40:
         return False
     return not core and not h10 and (schedule.effective_cap(pd, mission_open) or 0) < 7
 
@@ -3738,14 +3987,34 @@ def need_pe(c, farm: bool = False) -> dict:
     return wv.ego_need(metas, cnt, farm=farm)
 
 
-def death_causes(c, deaths: list[str]) -> list[str]:
+def death_causes(c, deaths: list[str], end_state: dict | None = None) -> list[str]:
     """把死亡名单配上 agent.damage 的致死来源和伤害类型。"""
-    if not deaths:
+    if not deaths and not end_state:
         return []
     try:
         ev = c.call("agent.damage", deaths=True, n=60) or []
     except GameError:
         ev = []
+    if end_state:
+        # 自动收工后没有下一帧 manage.state。只认本次名单中已死或最后快照之后确实死亡的人。
+        roster = {a["id"]: a for a in end_state["agents"]}
+        last = float(end_state["playTime"])
+        hits = {e["agent"]: e for e in ev if e.get("died") and e.get("agent") in roster
+                and e.get("name") == roster[e["agent"]]["name"]
+                and (roster[e["agent"]].get("dead") or e["t"] >= last)}
+        out = []
+        missing = [i for i, a in roster.items() if a.get("dead") and i not in hits]
+        for i in [*hits, *missing]:
+            a, e = roster[i], hits.get(i)
+            who = f"{a['name']}(L{a.get('level')})"
+            if not e:
+                out.append(f"{who} 死因未知")
+            elif str(e.get("source")).endswith(".OnStageEnd"):
+                state = "恐慌" if a.get("panic") else "失控" if a.get("state") == "CANNOT_CONTROLL" else "状态未知"
+                out.append(f"{who} 结算死亡（末帧{state}，{e['source']}）")
+            else:
+                out.append(f"{who} 死于 {e.get('source')}（{e.get('type')}）")
+        return out
     out = []
     for d in deaths:
         name = d.split("(")[0]

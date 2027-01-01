@@ -73,17 +73,20 @@ class WorkMap:
         return len(self.known) == 4
 
 
-SPECIAL_BUTTONS = {100056: "P"}
+SPECIAL_BUTTONS = {100056: "P", 100103: "B", 100032: "B", 100064: "B"}
 """按下去不是派工、而是触发特殊行为的按钮（按按钮编号判，不经过映射）：CENSORED 的 P = 献祭轮盘（Censored.HasUniqueCommandAction(4)），
-轮盘开着时游戏一直暂停（第 9 周目第 47 天第 1 次卡住）。映射后落到这个按钮上的工作当天做不了。"""
+轮盘开着时游戏一直暂停（第 9 周目第 47 天第 1 次卡住）。映射后落到这个按钮上的工作当天做不了。
+魔弹射手、小红帽、粉红小分队的 B = 雇它开枪/委托/保护（各自的 HasUniqueCommandAction(3)）：第 14 周目第 47 天“沟通”以外的工作
+映射到 B，按下去魔弹射手扣 10% 能源后一直等鼠标瞄准，这间再也派不了工，程序每 41 秒重试同一间，全天停住。"""
 
 HOLD_MARGIN = 3
 
 
-def drop_special(matrix: dict, wm: "WorkMap", creatures: list[dict]) -> None:
-    """成功率表里去掉落在特殊按钮上的工作。"""
+def drop_special(matrix: dict, wm: "WorkMap | None", creatures: list[dict]) -> None:
+    """成功率表里去掉落在特殊按钮上的工作。wm = None：按钮没被打乱，按钮就是工作本身。"""
     for x in creatures:
-        w = wm.known.get(SPECIAL_BUTTONS.get(x.get("metaId")) or "")
+        b = SPECIAL_BUTTONS.get(x.get("metaId"))
+        w = b if wm is None else wm.known.get(b or "")
         if w:
             for row in matrix.values():
                 r = row.get(str(x["id"])) if isinstance(row, dict) else None

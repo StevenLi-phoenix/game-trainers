@@ -125,7 +125,7 @@ def wanted(day: int, inv_counts: dict[int, int] | None = None, facility=()) -> t
     大蘑菇另外看 WAW 以上护甲有没有 ARMOR_GOAL 件。不知道仓库（inv_counts None）时按计划的全要。"""
     sd = schedule.day(day)
     codes = tuple(sd.extract_want or ()) if sd else ()
-    if schedule.ACTIVE_RUN != 9 or day < 21 or inv_counts is None:
+    if schedule.ACTIVE_RUN < 9 or (day < 21 and schedule.ACTIVE_RUN == 9) or inv_counts is None:
         return codes
     by = {c.get("code"): i for i, c in kb.codex().items()}
     fac = set(facility or ())
@@ -213,12 +213,12 @@ def score_candidate(x: dict, day: int, team: dict, inv_counts: dict[int, int]) -
         if obs == 0 and risk >= RISK["WAW"]:
             s -= 30
             why.append("unobserved WAW+")
-    run9 = schedule.ACTIVE_RUN == 9
+    run9 = schedule.ACTIVE_RUN >= 9
     pts, ew = ego_gain(meta, inv_counts, schedule.staff_target(day + 5) if run9 else None)
     if pts:
         s += pts
         why.append("new " + "/".join(ew))
-    if run9 and day <= 40 and (tv := train_value(meta, team)) > 0:
+    if run9 and day <= (40 if schedule.ACTIVE_RUN == 9 else 45) and (tv := train_value(meta, team)) > 0:
         s += min(TRAIN_CAP, TRAIN_WEIGHT * tv)
         why.append(f"exp {tv:.1f}/work")
     if armor_now(meta, obs, inv_counts):
@@ -250,14 +250,14 @@ def score_candidate(x: dict, day: int, team: dict, inv_counts: dict[int, int]) -
     if sd and sd.observed_only and obs < 4 and x.get("code") not in want:
         s -= UNOBSERVED_904
         why.append("observation not full: blocks Binah 904 (schedule.Day.observed_only)")
-    avoid = schedule.AVOID_46.get(x.get("code"), 0) if schedule.ACTIVE_RUN == 9 else 0
+    avoid = schedule.avoid_46().get(x.get("code"), 0)
     if avoid:
         s -= avoid
         why.append("day 46 black fixer releases it: mass deaths (schedule.AVOID_46)")
     at = schedule.aleph_targets()
-    if day >= at["fromDay"] and x.get("code") in at["codes"] + at["backup"] and (schedule.ACTIVE_RUN != 9 or x.get("code") in want):
+    if day >= at["fromDay"] and x.get("code") in at["codes"] + at["backup"] and (schedule.ACTIVE_RUN < 9 or x.get("code") in want):
         s += 80 if x.get("code") in at["codes"] else 40
-        why.append("plan 2.3 ALEPH target" if schedule.ACTIVE_RUN != 9 else "black fixer weapon source (schedule.WANT_903)")
+        why.append("plan 2.3 ALEPH target" if schedule.ACTIVE_RUN < 9 else "black fixer weapon source (schedule.WANT_903)")
     r = kb.rule(meta)
     if r.get("no_work"):
         s -= 25
@@ -358,23 +358,24 @@ def aleph_reroll(cands: list[dict], day: int, done_703: bool, facility=None, fre
             return False
     if not missing or any(x.get("code") in missing for x in cands):
         return False
-    if free and schedule.ACTIVE_RUN != 9 and not schedule.aleph_possible(day):     # 这天的门出不了 ALEPH：拿能收的去换只有亏
+    if free and schedule.ACTIVE_RUN < 9 and not schedule.aleph_possible(day):     # 这天的门出不了 ALEPH：拿能收的去换只有亏
         return False
     return not free or day >= at.get("urgentDay", 0)
 
 
 def bad_tools_904(scored: list, day: int, facility=()) -> bool:
-    """第 9 周目（Day.observed_only）：能收的候选全是观察没满的（不算 WANT_903）或 AVOID_46 -> 值得重抽一次。"""
+    """第 9 周目（Day.observed_only）：能收的候选全是观察没满的（不算 WANT_903）、AVOID_46 或没人管就伤人的工具 -> 值得重抽一次。"""
     sd = schedule.day(day)
     if not sd or not sd.observed_only:
         return False
     ok = [x for _, x, _ in scored if not blocked(x, day, facility)]
-    return bool(ok) and all(x.get("code") not in sd.extract_want and ((x.get("observeLevel") or 0) < 4 or x.get("code") in schedule.AVOID_46) for x in ok)
+    return bool(ok) and all(x.get("code") not in sd.extract_want and ((x.get("observeLevel") or 0) < 4 or x.get("code") in schedule.avoid_46()
+                                                                      or kb.rule(x.get("metaId")).get("unattended_harm")) for x in ok)
 
 
 def _reroll_args(scored: list, day: int, counts: dict, team: dict) -> tuple:
     """aleph_reroll 的 (want, best)：只有第 9 周目第 21 天起用。"""
-    if schedule.ACTIVE_RUN != 9 or day < 21:
+    if schedule.ACTIVE_RUN < 9 or (day < 21 and schedule.ACTIVE_RUN == 9):
         return None, -1e9
     return wanted(day, counts, team.get("facility")), max([sc for sc, x, _ in scored if not blocked(x, day, team.get("facility"))] or [-1e9])
 
@@ -434,7 +435,7 @@ def extract(ctx: Ctx, st: dict, pick=None, force_reason: str | None = None, reex
                 ctx.say("  三个候选都被拦（EXTRACT_RISK / 插件规则）：已重抽")
                 time.sleep(1.5)
                 return extract(ctx, ctx.call("state"), None, force_reason, reextracted=True)
-            chosen = xr.fallback_pick(cands, day, team.get("facility"))
+            chosen = xr.fallback_pick(cands, day, team.get("facility"), run_end=49 if schedule.ACTIVE_RUN >= 10 else xr.RUN_END_DAY)
             if chosen is None:
                 ctx.note("抽取：三个候选都被插件硬拒绝，无法兜底")
                 return "STUCK"
@@ -442,7 +443,7 @@ def extract(ctx: Ctx, st: dict, pick=None, force_reason: str | None = None, reex
             fac = team.get("facility") or ()
             auto_reason = (f"EXTRACT_RISK fallback: all {len(cands)} candidates blocked"
                            + ("" if reextracted else " (no re-extract)") + "; loss to day "
-                           + f"{xr.RUN_END_DAY} (death-driven excluded unless all are) "
+                           + f"{49 if schedule.ACTIVE_RUN >= 10 else xr.RUN_END_DAY} (death-driven excluded unless all are) "
                            + ", ".join(f"{x.get('code')} {xr.horizon_loss(x.get('metaId'), day, x.get('risk'), fac):.1f}"
                                        + ("*" if xr.death_driven(x.get("metaId")) else "") for x in cands))
             ctx.note(f"抽取兜底：{chosen.get('code')} {chosen.get('name')}（{auto_reason}）"

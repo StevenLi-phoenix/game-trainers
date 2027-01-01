@@ -197,7 +197,7 @@ class Hunt:
             taken.add(aid)
             if on.get(aid) != t:
                 by.setdefault(t, []).append(aid)
-        import time
+        from ..clock import time
         for t, who in by.items():
             acts.append(("agent.suppress", {"agents": who, "target": t, "kind": "ordeal"}))
             for i in who:

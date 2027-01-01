@@ -266,6 +266,34 @@ def test_run9_training_days():
     assert schedule.ACTIVE_RUN != 9 or workday.farm_day(schedule.days(9)[18], False, False, False)      # 碧蓝新星：练级日不封顶也能攒
     h = {"kind": "agent", "panic": False, "crazy": True, "passage": "T-left-way4@creature"}
     assert realtime.harmless_crazy(h) and not realtime.harmless_crazy(dict(h, panic=True)) and not realtime.harmless_crazy(dict(h, passage="group@32"))
+    asleep = dict(h, passage="group@73", uncontrollable="Uncontrollable_Baku")      # 第 11 周目第 48 天：被催眠的人不是镇压目标
+    assert realtime.harmless_crazy(asleep) and not realtime.harmless_crazy(dict(asleep, uncontrollable="Uncontrollable_RedShoes"))
+    jobs = [(1, 10, "R", 0.9), (2, 11, "R", 0.9)]
+    crew = [dict(id=i, level=5, state="SUPPRESS_WORKER") for i in range(3, 12)]
+    assert len(workday.dawn_trickle(jobs, crew)) == 2 and not workday.dawn_trickle(jobs, [dict(a, state="MANAGE") for a in crew])
+    s = {"energy": 472, "energyNeed": 1880, "creatures": [{"id": 1, "state": "WAIT"}]}        # 停摆：镇压同事的人不算在工作
+    assert workday.idle_since(s, crew, 5.0, 70.0) == 5.0 and workday.idle_since(s, crew, None, 70.0) == 70.0
+    assert workday.idle_since(s, [dict(crew[0], state="MANAGE")], 5.0, 70.0) is None and workday.idle_since(dict(s, energy=1880), crew, 5.0, 70.0) is None
+    assert workday.idle_since(dict(s, creatures=[{"id": 1, "state": "WORKING"}]), crew, 5.0, 70.0) is None
+    assert workday.panic_wait([dict(crew[0], state="CANNOT_CONTROLL")], 0) and not workday.panic_wait(crew, 0)
+    from types import SimpleNamespace as NS
+    said = []
+    w = NS(idle_t=None, idle_held=False, keth_wait=10.0, keth_full=None, reroll_t=20.0, prepos={2: 5.0}, c=None, ctx=NS(say=said.append))
+
+    def dog(t, gate=(), cut=(), acts=()):
+        workday.Workday._watchdog(w, dict(s, meltdownLevel=2), crew, list(acts), t, list(gate), 3, list(cut))
+    dog(0, gate=["回血"])
+    dog(100, gate=["回血"])
+    dog(101, cut=["就位"])
+    dog(150, cut=["就位"])
+    assert not said and w.prepos == {2: 5.0} and w.keth_wait == 10.0            # 有意停派、就位：不报、不动状态
+    dog(160, cut=["黎明前细流"])
+    dog(200, cut=["黎明前细流"])
+    assert not said                                                             # 停派结束后重新计时
+    dog(221, cut=["黎明前细流"])
+    assert len(said) == 1 and "黎明前细流" in said[0] and w.keth_wait == w.reroll_t == -1e9      # 等待按到期算，不重新等
+    dog(300, acts=[("agent.work", {})])
+    assert w.idle_t is None and len(said) == 1
     by = {c["code"]: i for i, c in kb.codex().items()}
     team = {"cands": [dict(zip("RWBP", map(int, s))) for s in ("4443", "4343", "4333", "3333")]}
     assert story.train_value(by["F-01-37"], team) > 4 * story.train_value(by["F-01-02"], team) > 0
@@ -2637,6 +2665,11 @@ def test_run6_stuck_manage_handler():
     rt.HANDLER_TRACK.clear()
     # 赶不到：耶索德部门里刚出发（~50 秒），只剩 30 秒；赫塞德的人 ~11 秒 -> 换
     far = dict(walker, passage="group@35", x=0)
+    locked = dict(S(200, 30, far), workCancelable=False)
+    assert handle_meltdowns(FC(), locked, sef_of_passage=sof) == []
+    assert not rt.CANCELLED_AT and not rt.HANDLER_TRACK
+    locked["meltdowns"][0]["handledBy"] = None
+    assert handle_meltdowns(FC(), locked, sef_of_passage=sof)[0][0] == "agent.work"
     r = rt.stale_handlers(S(200, 30, far), sof)
     assert r and r[0]["kind"] == "late", r
     # 收容室没见过（按本部门最远的估）：不判赶不到，只判卡住（第 38 天 t=413–460 碧蓝新星连换 5 人、最后超时出逃）
@@ -3979,6 +4012,21 @@ def test_run8_hokma_core():
     from lobotomy_ctl.realtime import HybridLoop
     lp = HybridLoop.__new__(HybridLoop)
     assert not lp.stepping(dict(H, hostiles=[1], noPause=True, pausePenalty="Hokma")) and lp.stepping(dict(hostiles=[1]))
+
+
+def test_hell_train_never_first():
+    """第 12 周目第 14 天：黄泉列车（观察满）和两个观察没满的工具一起出现，选了列车，之后每 150 秒撞死人。"""
+    from lobotomy_ctl.play import story
+    train = {"index": 0, "metaId": 300102, "code": "T-09-86", "risk": "WAW", "observeLevel": 6}
+    mirror = {"index": 1, "metaId": 300007, "code": "O-09-81", "risk": "ZAYIN", "observeLevel": 0}
+    portrait = {"index": 2, "metaId": 300104, "code": "O-09-91", "risk": "HE", "observeLevel": 3}
+    with active_run(10):
+        for day in (4, 9, 14, 19, 29, 34, 39, 44):
+            sc = {x["code"]: story.score_candidate(x, day, {}, {})[0] for x in (train, mirror, portrait)}
+            assert max(sc, key=sc.get) != "T-09-86", (day, sc)
+            scored = [(sc[x["code"]], x, []) for x in (train, mirror, portrait)]
+            assert story.bad_tools_904(scored, day)                                             # 剩下的也不好：先重抽
+            assert not story.bad_tools_904(scored + [(0, dict(portrait, metaId=300106, code="O-09-95", observeLevel=5), [])], day)  # 有好的就不重抽
 
 
 if __name__ == "__main__":

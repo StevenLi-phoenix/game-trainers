@@ -37,8 +37,8 @@ docs/wiki/ordeals.md 第 5 节 + 反编译脚本（第 6 周目第 34 天核实�
 from __future__ import annotations
 
 import math
-import time
 
+from ..clock import time
 from .. import knowledge as kb
 from .. import realtime
 from ..client import GameError

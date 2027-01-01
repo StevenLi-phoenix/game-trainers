@@ -24,6 +24,8 @@
 """
 from __future__ import annotations
 
+from .. import knowledge as kb
+
 DUSK_RETREAT = 0.5
 DUSK_REENGAGE = 0.75
 DUSK_HEAL_TO = 0.9
@@ -63,7 +65,7 @@ def black_weapon(a: dict) -> bool:
 
 
 def busy_state(a: dict) -> bool:
-    return any(k in str(a.get("state")).upper() for k in ("WORK", "MANAGE", "OBSERVE"))
+    return kb.at_work(a, "OBSERVE")
 
 
 def ready(a: dict, engaged: bool) -> bool:
@@ -259,11 +261,13 @@ def park_moves(agents: list[dict], iso: dict, sef_of: dict, parked: dict, room_c
     """推熔毁期间的待命位置：返回 [(agentId, 收容室 passage)]。
     - 已经在收容室里、还没设过等待房间的 IDLE 员工：原地设（agent.move 到当前收容室，做完工作就不再走回主房间）；
     - 不在收容室里的 IDLE 员工：去现在所在部门的收容室，先选还没人待命、知道里面是哪只异想体的。
+    - 走廊里被虫子缠住、自动还手的人（SUPPRESS_CREATURE）也撤进去（第 14 周目第 32 天 2 人没有撤退命令，站着被咬死）。
     parked = {agentId: 收容室}（已设过的，不重发）；room_creature = {收容室: 异想体 id}（workday 学到的 cell_of 反查）。"""
     out = []
     used = set(parked.values()) | {a.get("passage") for a in agents if not a.get("dead") and "@creature" in str(a.get("passage"))}
     for a in sorted(agents, key=lambda a: a["id"]):
-        if a["id"] in taken or a.get("dead") or a.get("panic") or a.get("state") != "IDLE":
+        stuck = str(a.get("state")) == "SUPPRESS_CREATURE" and "@creature" not in str(a.get("passage"))
+        if a["id"] in taken or a.get("dead") or a.get("panic") or a.get("state") != "IDLE" and not stuck:
             continue
         p = a.get("passage")
         if "@creature" in str(p):
@@ -272,6 +276,8 @@ def park_moves(agents: list[dict], iso: dict, sef_of: dict, parked: dict, room_c
                 used.add(p)
             continue
         if a["id"] in parked:
+            if stuck:     # 路上又被虫子缠住：重发同一间
+                out.append((a["id"], parked[a["id"]]))
             continue      # 已经在去待命收容室的路上
         sef = sef_of.get(p) or a.get("sefira")
         rooms = list(iso.get(sef) or []) or list(iso.get(a.get("sefira")) or [])

@@ -10,11 +10,12 @@
 from __future__ import annotations
 
 import re
-import time
 
+from ..clock import time
 from .. import knowledge as kb
 from .. import schedule
 from ..client import GameError
+from ..trace import decision
 from . import binah
 from . import hod10
 from . import kether
@@ -861,9 +862,9 @@ def deploy(ctx: Ctx) -> dict:
             bought = []
             n = PRIORITY_CANDS if i == 0 and len(rounds) > 1 else L5_CANDIDATES
             ups = kether_upgrades(p["agents"] + p["spareAgents"], st["lob"] - keep) if day >= 46 else \
-                value_upgrades(p["agents"] + p["spareAgents"], st["lob"] - keep) if schedule.ACTIVE_RUN == 9 and day <= 40 else \
+                value_upgrades(p["agents"] + p["spareAgents"], st["lob"] - keep) if schedule.ACTIVE_RUN == 9 and day <= 40 or schedule.ACTIVE_RUN >= 10 else \
                 spare_lob_upgrades(p["agents"], st["lob"] - keep, n=n, no_b=set(slow_ids(p)))
-            if schedule.ACTIVE_RUN == 9 and day >= 42 and (i == 1 or len(rounds) == 1) and hokma_done(ctx):
+            if schedule.ACTIVE_RUN >= 9 and day >= (42 if schedule.ACTIVE_RUN == 9 else 31) and (i == 1 or len(rounds) == 1) and hokma_done(ctx):
                 ups = ups + vi_upgrades(p["agents"] + p["spareAgents"], st["lob"] - keep - sum(UPGRADE_COST[k][lv - 1] for _, k, lv in ups))
             for aid, stat, lv in ups:
                 if ctx.try_call("agent.upgrade", agent=aid, **{stat: lv}) is not None:
@@ -902,6 +903,18 @@ def deploy(ctx: Ctx) -> dict:
     if _bench(ctx, st, inv, benched):
         _assign(ctx, ov.get("assign") or {}, bench=benched)
         st, inv, n = _equip(ctx, ov)
+    if 46 <= day <= 49:
+        out, moves = stations(st["prepare"], ctx.call("equip.list"))
+        for aid in out:
+            decision(ctx, ("agent.unassign", {"agent": aid}), "stations.free")
+            ctx.try_call("agent.unassign", agent=aid)
+        for aid, sef in moves:
+            decision(ctx, ("agent.assign", {"agent": aid, "sefira": sef}), "stations.black")
+            ctx.try_call("agent.assign", agent=aid, sefira=sef)
+        if out or moves:
+            ctx.say("  打黑最强的分到比纳、侯克玛（那两条走廊归零会放出异想体，黑一来就近打）：" + "、".join(f"{a}→{s[:3]}" for a, s in moves))
+            _assign(ctx, {str(a): s for a, s in moves}, bench=benched)
+            st = ctx.call("state", detail="full")
     _summary(ctx, st, inv, n)
     from .story import save_team
     save_team(st["prepare"]["agents"], inv, st["prepare"].get("creatures"))
@@ -1014,6 +1027,8 @@ def _equip(ctx: Ctx, ov: dict) -> tuple[dict, list[dict], int]:
             ctx.say("  全设施白伤日（碧蓝新星、白调律者）：同级护甲先配白伤系数低的")
         for aid, inst in plan_equip(p["agents"], inv, kind, fixed, w_first=drain, by_dps=(st.get("day") or 0) >= 46,
                                     mix=KETHER_MIX if st.get("day") in (46, 47, 48, 49) else None):
+            decision(ctx, ("equip.set", {"agent": aid, "equipment": inst}), "plan_equip", kind=kind,
+                     fixed=fixed.get(str(aid), fixed.get(aid)) == inst, w_first=drain, by_dps=(st.get("day") or 0) >= 46)
             if ctx.try_call("equip.set", agent=aid, equipment=inst) is not None:
                 n += 1
         inv = _inventory(ctx, st.get("day"))
@@ -1040,6 +1055,7 @@ def _assign(ctx: Ctx, fixed: dict, bench=frozenset()) -> None:
     refused: set = set()
     fixed = {a: s for a, s in fixed.items() if int(a) not in bench}
     for aid, sef in fixed.items():
+        decision(ctx, ("agent.assign", {"agent": int(aid), "sefira": sef}), "assign.fixed")
         ctx.try_call("agent.assign", agent=int(aid), sefira=sef)
     keep = {int(a) for a in fixed}
     for _ in range(40):
@@ -1055,6 +1071,7 @@ def _assign(ctx: Ctx, fixed: dict, bench=frozenset()) -> None:
             if not open_:
                 return
             tgt = min(open_, key=lambda s: len(s["agents"]))
+            decision(ctx, ("agent.assign", {"agent": a["id"], "sefira": tgt["sefira"]}), "assign.min", size=len(tgt["agents"]))
             # 被拒的部门跳过、接着分：第 7 周目第 37 天、第 8 周目第 38 天提法列特 2 拒绝一次就退出，8 名 L5 留在待命区
             if ctx.try_call("agent.assign", agent=a["id"], sefira=tgt["sefira"]) is None:
                 refused.add(tgt["sefira"])
@@ -1068,6 +1085,7 @@ def _assign(ctx: Ctx, fixed: dict, bench=frozenset()) -> None:
         if not movable:
             return
         a = min(movable, key=lambda i: (L[i]["level"], level_sum(L[i])))
+        decision(ctx, ("agent.assign", {"agent": a, "sefira": lo["sefira"]}), "assign.balance", origin=hi["sefira"])
         if ctx.try_call("agent.assign", agent=a, sefira=lo["sefira"]) is None:
             return
         ctx.say(f"  调动：员工 {a} {hi['sefira']}→{lo['sefira']}")
@@ -1086,15 +1104,37 @@ def missing_rules_line(creatures: list[dict]) -> str:
 BLACK_FIXER = {"R": 1.0, "W": 0.5, "B": 0.0, "P": 0.5}     # 黑调律者防御（codex，WAW 级；kether.FIXER_DEF）
 
 
-def black_dps(inv: list[dict], n: int = 16) -> float:
-    """仓库里最好的 n 把武器对黑调律者的面板输出合计（hod10.swing 的实际挥击，WAW 级目标的等级差）。"""
+def black_value(e: dict) -> float:
+    """一把武器对黑调律者的面板输出（hod10.swing 的实际挥击，WAW 级目标的等级差）。"""
     from .workvalue import ego_mult
-    out = []
-    for e in inv:
-        g = hod10.weapon_info(e.get("id")) if e.get("type") == "WEAPON" else None
-        if g and e["id"] not in kb.NO_EQUIP:
-            out.append(sum(v * BLACK_FIXER.get(t, 1.0) for t, v in hod10.swing(g, g.get("damage") or [])) * ego_mult(grade_of(e), 4) / hod10.swing_s(g))
-    return round(sum(sorted(out, reverse=True)[:n]), 1)
+    g = hod10.weapon_info(e.get("id")) if e.get("type") == "WEAPON" else None
+    if not g or e["id"] in kb.NO_EQUIP:
+        return 0.0
+    return sum(v * BLACK_FIXER.get(t, 1.0) for t, v in hod10.swing(g, g.get("damage") or [])) * ego_mult(grade_of(e), 4) / hod10.swing_s(g)
+
+
+def black_dps(inv: list[dict], n: int = 16) -> float:
+    """仓库里最好的 n 把武器对黑调律者的面板输出合计。"""
+    return round(sum(sorted((black_value(e) for e in inv), reverse=True)[:n]), 1)
+
+
+STATIONS = ("CHOKHMAH", "BINAH")     # 各有一条 39 格宽、连着四五间收容室的走廊，离别的部门最远（第 10 周目第 46 天：37 秒才走到）
+
+
+def stations(p: dict, inv: list[dict]) -> tuple[list[int], list[tuple[int, str]]]:
+    """第 46–49 天的站位：拿着打黑最疼的武器的 L5 分到比纳、侯克玛（交替挑，两边一样强）。返回 (先撤回待命的人, [(员工, 部门)])。"""
+    w = {e["owner"]: black_value(e) for e in inv if e.get("type") == "WEAPON" and e.get("owner") is not None}
+    cap = {s["sefira"]: int(s.get("allocateMax") or 0) for s in p["sefiras"] if s["sefira"] in STATIONS}
+    now = {i: s["sefira"] for s in p["sefiras"] for i in s.get("agents") or []}
+    rank = sorted((a for a in p["agents"] if (a.get("level") or 0) >= 5 and w.get(a["id"], 0) > 0), key=lambda a: (-w[a["id"]], a["id"]))
+    want: dict = {}
+    for a in rank:
+        room = [s for s in STATIONS if sum(1 for x in want.values() if x == s) < cap.get(s, 0)]
+        if not room:
+            break
+        want[a["id"]] = min(room, key=lambda s: (sum(w[i] for i, x in want.items() if x == s), STATIONS.index(s)))
+    out = [i for i, s in now.items() if s in cap and want.get(i) != s]
+    return out, [(i, s) for i, s in want.items() if now.get(i) != s]
 
 
 def milestone_counts(agents: list[dict], inv: list[dict]) -> dict:

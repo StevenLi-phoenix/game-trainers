@@ -1,13 +1,11 @@
 """第 48 天（科特尔 3）整天流程的玩具模拟：真的跑 play.workday.Workday.decide，地图、熔毁槽、×5、调律者、红雾按源码规则，走路按地图最短路。
 python client/tests/sim_kether48.py <快照 pickle：manage.state/work.matrix/map.passages/equip.list/mission.list> [种子数] [--log]
-只用来查流程（卡不卡住、有没有人穿过红雾的走廊、齐射差几份）和粗估能源，不拿它估死亡：调律者只有简化的近身伤害。"""
+只用来查流程和粗估能源，不拿此模式估死亡。防护、恐慌及实战轨迹配对见 sim_push.py。"""
 import copy
 import os
 import pickle
 import random
-import shutil
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -290,6 +288,23 @@ class Loop:
     tick, calm, full_state, extra_results = 0, False, False, []
 
 
+def offline_rooms(wd, rooms=None):
+    """只在内存记新房间。旧 pickle 没带 rooms 时仍读原来的房间表。"""
+    wd.fix.rb.loaded = True
+
+    def learn(cid, room, creatures):
+        wd.cell_of[cid] = realtime.ROOM_OF[cid] = room
+
+    def load():
+        realtime.ROOM_OF.clear()
+        for cid, room in (rooms or {}).items():
+            learn(cid, room, ())
+
+    wd._learn_room = learn
+    if rooms is not None:
+        wd._load_rooms = load
+
+
 def play(snap, seed, log=0, cap=3600, world=World):
     w = world(snap, seed)
     real, base = time.time, 1e9
@@ -297,9 +312,7 @@ def play(snap, seed, log=0, cap=3600, world=World):
     try:
         wd = workday.Workday(Ctx(w, log))
         wd.max_seconds = 1e9
-        tmp = os.path.join(tempfile.mkdtemp(), "rooms.json")        # 别写真的 rooms 文件
-        shutil.copy(wd._rooms_file(), tmp)
-        wd._rooms_file = lambda: tmp
+        offline_rooms(wd, snap.get("rooms"))
         wd.setup()
         wd.n0, wd.dead0 = len(w.s["agents"]), set()
         loop, m0 = Loop(), pickle.dumps(w.M, -1)

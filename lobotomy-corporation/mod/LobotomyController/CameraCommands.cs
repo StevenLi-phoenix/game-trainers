@@ -24,7 +24,7 @@ namespace LobotomyController
             return p.x > c.x - w && p.x < c.x + w && p.y > c.y - h && p.y < c.y + h;
         }
 
-        static object State()
+        internal static Dictionary<string, object> State()
         {
             var cam = Cam; var p = cam.transform.position;
             var inView = new List<object>();
@@ -41,11 +41,13 @@ namespace LobotomyController
         }
 
         [Cmd("camera.get", "监控镜头位置/缩放，以及当前在画面内的异想体 id（幸灾乐祸按游戏自身判定）")]
-        static object Get(Args a) { return State(); }
+        static object Get(Args a) { return a.Bool("show") ? ShowCamera.Get(a) : State(); }
 
         [Cmd("camera.move", "移动监控镜头（同玩家拖动/缩放）。args.x args.y 或 args.creature / args.passage 作为中心；args.ortho 缩放(最小 5，越大看得越广)")]
         static object Move(Args a)
         {
+            bool show = a.Bool("show");
+            long start = show ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             var cm = CameraMover.instance;
             if (cm == null) throw new CmdError("camera not available");
             var cur = Cam.transform.position;
@@ -60,8 +62,16 @@ namespace LobotomyController
             if (a.Has("x")) dest.x = a.Float("x");
             if (a.Has("y")) dest.y = a.Float("y");
             float ortho = Mathf.Max(5f, a.Float("ortho", Cam.orthographicSize));
+            if (show) ShowCamera.Check(cm, Cam, dest, ortho);
             cm.CameraMoveEvent(new Vector3(dest.x, dest.y, cur.z), ortho, 0.2f);
-            return new Dictionary<string, object> { { "x", dest.x }, { "y", dest.y }, { "ortho", ortho }, { "note", "moves over 0.2s (unscaled)" } };
+            var result = new Dictionary<string, object> { { "x", dest.x }, { "y", dest.y }, { "ortho", ortho }, { "note", "moves over 0.2s (unscaled)" } };
+            if (show)
+            {
+                result["shot"] = ViewLog.Move(a.StrOpt("shotTarget"));
+                result["frame"] = Time.frameCount;
+                result["ms"] = ShowCamera.Ms(start);
+            }
+            return result;
         }
     }
 }

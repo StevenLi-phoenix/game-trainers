@@ -9,9 +9,22 @@ import socket
 import time
 from typing import Any
 
+from .clock import show_mode, time as clock
+
 
 class GameError(RuntimeError):
     pass
+
+
+def _check_show(cmd, args, forbid) -> None:
+    """在建连接之前检查整个请求。插件的 batch 能再嵌 batch，force 也不能例外。"""
+    if cmd in forbid or cmd in ("time.pause", "time.step", "time.turbo", "vt.wait") or (
+            cmd == "time.speed" and args.get("level") not in (1, "1")):
+        raise GameError(f"refused by client: {cmd} is forbidden in LC_SHOW=1")
+    if cmd == "batch":
+        for sub in args.get("cmds") or ():
+            if isinstance(sub, dict):
+                _check_show(sub.get("cmd"), sub.get("args") or {}, forbid)
 
 
 def _emit_notes(result) -> None:
@@ -31,7 +44,7 @@ def _emit_notes(result) -> None:
 
 
 class Client:
-    forbid: frozenset = frozenset()     # 这些命令一律不发（第 49 天全天：time.pause / time.step / time.speed，见 play.kether.hands_off）
+    forbid: frozenset = frozenset()     # 见 play.kether.hands_off
     tracer = None   # trace.Tracer：每次调用（参数、完整结果、耗时）写进当天的 trace（play.common.Ctx 装上）
 
     def __init__(self, host: str = "127.0.0.1", port: int | None = None, timeout: float = 70.0):
@@ -62,9 +75,11 @@ class Client:
 
     def call(self, cmd: str, **args: Any) -> Any:
         """执行一条命令，返回 result；失败抛 GameError。连接断开时自动重连一次。"""
+        if show_mode():
+            _check_show(cmd, args, self.forbid)
         hit = self.forbid & {cmd, *(c.get("cmd") for c in args.get("cmds") or [] if isinstance(c, dict))} if self.forbid else None
         if hit:
-            raise GameError(f"refused by client: {'/'.join(sorted(hit))} is forbidden today (Kether day 49: every pause kills or panics agents)")
+            raise GameError(f"refused by client: {'/'.join(sorted(hit))} is forbidden today (Kether days 48-49)")
         if cmd == "agent.kit" and not args.pop("accept_panic_death", None):
             from . import knowledge as kb
             x = next((x for x in self.call("manage.state").get("creatures") or [] if x.get("id") == args.get("creature")), {})
@@ -85,6 +100,7 @@ class Client:
                 if attempt:
                     raise GameError(f"cannot reach game at {self.host}:{self.port} (is the game running with the plugin?)")
         resp = json.loads(line)
+        clock.update(resp.get("vt"))
         if self.tracer is not None:
             self.tracer.on_call(cmd, req["args"], bool(resp.get("ok")), resp.get("result") if resp.get("ok") else resp.get("error"),
                                 round((time.perf_counter() - t0) * 1000, 1))
@@ -93,6 +109,15 @@ class Client:
         result = resp.get("result")
         _emit_notes(result)
         return result
+
+    def turbo(self, on: bool, **kw: Any) -> dict | None:
+        """加速开关（插件 time.turbo，步长不变只跑得更快）。旧插件没有这个命令时照原速。"""
+        try:
+            r = self.call("time.turbo", on=on, **(kw if on else {}))
+        except GameError:
+            return None
+        clock.bind(lambda s: self.call("vt.wait", s=s) if self._sock is not None else time.sleep(s))
+        return r
 
     def _readline(self) -> str:
         while b"\n" not in self._buf:

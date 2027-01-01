@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+from functools import lru_cache
 from math import comb
 
 from .. import knowledge as kb
@@ -62,6 +63,11 @@ def binom_tail(n: int, q: float, k: int) -> float:
 
 def binom_pmf(n: int, p: float) -> list[float]:
     return [comb(n, i) * p ** i * (1 - p) ** (n - i) for i in range(n + 1)]
+
+
+# 只缓存纯数学项。保持原始浮点输入和求和顺序，不缓存血量、抗性、规则或整份评分。
+_tail = lru_cache(maxsize=4096)(binom_tail)
+_pmf = lru_cache(maxsize=4096)(binom_pmf)  # 内部只读，不随 evaluate 的返回值暴露
 
 
 def best_stat(a: dict) -> str | None:
@@ -196,7 +202,7 @@ def p_bad(pmf: list[float], bounds: list) -> float:
     return sum(pmf[: int(bounds[0]) + 1]) if bounds else 0.0
 
 
-def evaluate(a: dict, x: dict, work: str, p: float, rule: dict | None = None) -> dict:
+def evaluate(a: dict, x: dict, work: str, p: float, rule: dict | None = None, *, reuse=False) -> dict:
     """员工 a 对异想体 x 做 work（显示成功率 p）的估计：exp（该属性经验点）、death、panic、drop 概率。"""
     rule = rule if rule is not None else kb.rule(x.get("metaId"))
     cx = kb.codex().get(x.get("metaId")) or {}
@@ -210,8 +216,9 @@ def evaluate(a: dict, x: dict, work: str, p: float, rule: dict | None = None) ->
     at_door = horror > 0 and sp0 <= horror           # 进门就恐慌：工作以“差”结束
     sp = max(sp0 - horror * (1 - refund), 0.01)
     ds *= 1 - refund
-    death = binom_tail(n, q, int(-(-hp // dh))) if dh > 0 else 0.0
-    panic = 1.0 if at_door else binom_tail(n, q, int(-(-sp // ds))) if ds > 0 else 0.0
+    tail = _tail if reuse else binom_tail
+    death = tail(n, q, int(-(-hp // dh))) if dh > 0 else 0.0
+    panic = 1.0 if at_door else tail(n, q, int(-(-sp // ds))) if ds > 0 else 0.0
     ef = n * q
     r_hp = max(0.0, (hp - ef * dh) / hp)
     r_sp = max(0.0, (sp - ef * ds) / sp)
@@ -222,7 +229,7 @@ def evaluate(a: dict, x: dict, work: str, p: float, rule: dict | None = None) ->
     else:
         dc = dmg_coef({"R": r_hp, "W": r_sp, "B": (r_hp + r_sp) / 2}[work])
         exp = n * p * base * dc
-    pmf = binom_pmf(n, p)
+    pmf = _pmf(n, p) if reuse else binom_pmf(n, p)
     bounds = list(cx.get("peBounds") or [])
     cw = rule.get("counter_works")
     # counter_works：只有这些工作类型才有"进门"那部分掉计数器（D-02-107 本能工作不掉），其余只算结果差

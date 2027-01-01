@@ -36,7 +36,7 @@ namespace LobotomyController
         }
 
         // =============== 状态 ===============
-        public static object Info(bool full)
+        public static object Info(bool full, bool show = false)
         {
             var gm = GameManager.currentGameManager;
             int day = PlayerModel.instance.GetDay();
@@ -53,7 +53,7 @@ namespace LobotomyController
                 { "ordeals", CurrentOrdeals() },
                 { "agents", AgentManager.instance.GetAgentList().Select(a => Ser.Agent(a, full)).ToList() },
                 { "creatures", CreatureManager.instance.GetCreatureList().Select(c => Ser.Creature(c, full)).ToList() },
-                { "hostiles", Hostiles().Select(HostileInfo).ToList() } };
+                { "hostiles", Hostiles().Select(u => HostileInfo(u, show)).ToList() } };
             var locked = PauseLockReason();
             if (locked != null) d["pauseLocked"] = locked; // 只在暂停按钮被游戏锁住时出现
             // #3 熔毁：排好序的待处理列表；剩余 <20 秒且没人处理的进 warnings
@@ -146,7 +146,7 @@ namespace LobotomyController
             return res.Distinct().ToList();
         }
 
-        static object HostileInfo(UnitModel u)
+        static object HostileInfo(UnitModel u, bool show)
         {
             var d = new Dictionary<string, object> { { "id", u.instanceId }, { "kind", Kind(u) }, { "name", SafeName(u) },
                 { "hp", Math.Round(u.hp, 1) }, { "maxHp", u.maxHp } };
@@ -160,6 +160,8 @@ namespace LobotomyController
             if (oc != null)
             {
                 d["ordealType"] = oc.script != null ? oc.script.GetType().Name : null;
+                // 和 Claw.phase 的 reflect.get 同一字段，只取当前动画阶段，省下按列表序号找爪的逐帧往返。
+                if (show && oc.script is FixerClaw) d["clawPhase"] = Ser.Safe(() => R.F(oc.script, "_phase").ToString());
                 // 紫色正午：先开门再坠落，落地瞬间对整条走廊造成 100 点 R 伤害；落地后才开始施法计时（玩家可见门/坠落过程）
                 var noon = oc.script as OutterGodNoon;
                 if (noon != null) d["landed"] = Ser.Safe(() => R.F<Timer>(noon, "_castTimer").started);
@@ -169,7 +171,7 @@ namespace LobotomyController
             }
             if (u is SefiraBossCreatureModel) BossInfo(c, d);
             var w = u as WorkerModel;
-            if (w != null) { d["panic"] = w.IsPanic(); d["crazy"] = w.IsCrazy(); d["sp"] = Math.Round(w.mental, 1); d["maxSp"] = w.maxMental; }
+            if (w != null) { d["panic"] = w.IsPanic(); d["crazy"] = w.IsCrazy(); d["uncontrollable"] = w.unconAction != null ? w.unconAction.GetType().Name : null; d["sp"] = Math.Round(w.mental, 1); d["maxSp"] = w.maxMental; }
             if (c != null) { d["metaId"] = c.metadataId; d["targetable"] = c.IsAttackTargetable(); try { d["risk"] = c.metaInfo.GetRiskLevel(); } catch { } }
             return d;
         }
@@ -230,7 +232,7 @@ namespace LobotomyController
         }
 
         [Cmd("manage.state", "工作日状态（能源、熔毁、员工、异想体、敌对单位…）args.full")]
-        static object ManageState(Args a) { var x = GM; return Info(a.Bool("full")); }
+        static object ManageState(Args a) { var x = GM; return Info(a.Bool("full"), a.Bool("show")); }
 
         [Cmd("creature.info", "单个异想体详情（含工作成功率、EGO、观察信息）args.creature")]
         static object CreatureInfo(Args a)
@@ -440,6 +442,13 @@ namespace LobotomyController
             return R.F<bool>(slot, "IsOrderable");
         }
 
+        /// <summary>按下去触发特殊行为、不是派工的按钮（各脚本的 HasUniqueCommandAction；直接调用它会真的触发，所以按类型列）。0 = 没有。</summary>
+        static int SpecialButton(CreatureModel c)
+        {
+            if (c.script is Freischutz || c.script is RedHood || c.script is PinkCorps) return 3;
+            return c.script is Censored ? 4 : 0;
+        }
+
         [Cmd("agent.work", "派员工对异想体工作 args.agent args.creature args.work=R|W|B|P（按钮编号，核心抑制时会被游戏重映射）")]
         static object Work(Args a)
         {
@@ -447,7 +456,10 @@ namespace LobotomyController
             var agent = LiveAgent(a.Long("agent"));
             var c = Model.Creature(a.Long("creature"));
             if (c.metaInfo.creatureWorkType == CreatureWorkType.KIT) throw new CmdError("this is a tool abnormality; use agent.kit");
+            if (a.Bool("show")) ShowCamera.CheckWork(c);
             int button = (int)WorkTypes.Parse(a.Str("work"));
+            if (!a.Bool("special") && SpecialButton(c) == button)
+                throw new CmdError("button " + a.Str("work") + " of this abnormality is its special action, not a work (pass special=true to use it)");
             var w = OpenWorkWindow(c);
             try
             {
@@ -592,7 +604,8 @@ namespace LobotomyController
                 else if (!c.IsAttackTargetable()) throw new CmdError("target is not attackable now");
             }
             var w = target as WorkerModel;
-            if (w != null && !(w.IsPanic() || w.IsCrazy() || w.unconAction != null)) throw new CmdError("worker is not hostile");
+            // 与 UnitMouseEventManager（点击员工）和 WorkerModel.IsSuppable 一致：恐慌、红舞鞋、歌唱机攻击者、机械；被催眠、魅惑的人不能打
+            if (w != null && !(w.IsSuppable() || w.unconAction is Uncontrollable_SingingMachine_attacker)) throw new CmdError("worker is not hostile");
             if (RabbitManager.instance.CheckUnitRabbitExecution(target)) throw new CmdError("target is being executed by the rabbit team");
             var agents = AgentsArg(a);
             var overridden = Guard.Check(a, "agent.suppress", SuppressProblems(target, agents), "send only eligible agents (see above), or leave this target alone");

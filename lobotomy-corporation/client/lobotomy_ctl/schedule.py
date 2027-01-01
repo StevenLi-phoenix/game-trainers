@@ -30,12 +30,36 @@ from dataclasses import dataclass, field, replace
 # 切换规则：主控在标题界面开新游戏之前就已是 6，第 1 天的第一次连接就导出第 6 周目的计划；第 5 周目的表只留作记录和单元检查。
 # 进入第 7 周目时同样先改这里，再开新游戏。
 # 第 8 周目（plan.md 第 12 节，2026-12-15 写）：第 7 周目第 45 天结算后、开新档之前生效。
-ACTIVE_RUN = 9
+# 第 10 周目（plan.md 第 13 节，2026-12-29 写）：九个核心、全部任务已完成，从第 1 天重打到真结局。
+ACTIVE_RUN = 10
 
 
 def run_of(run: int | None) -> int:
     """run 参数为 None 时用当前的 ACTIVE_RUN（调用时取值，单元检查可以临时改 ACTIVE_RUN）。"""
     return ACTIVE_RUN if run is None else run
+
+
+def run_label() -> int:
+    """这是第几个周目：只用来给日志、交接、收容室位置等文件命名。环境变量 LC_RUN 优先，没设就是 ACTIVE_RUN。
+    用哪套计划和规则始终看 ACTIVE_RUN，所以同一套代码可以连续打第 11、12、13 周目，不用改代码。"""
+    return int(os.environ.get("LC_RUN") or ACTIVE_RUN)
+
+
+# 加速（插件 time.turbo，docs/game-api.md「加速」）：每帧步长不变、只跑得更快。fps = 模拟的帧率；lag = 操控器思考时游戏最多再走几虚拟秒
+# （原速下 manage.state 的间隔中位 0.09 秒、p99 0.5 秒）。
+# 30 帧：模型全部在 GameManager.FixedUpdate 里更新，步长固定 0.02/0.025/0.03 游戏秒，和帧率无关；每帧的开销几乎全是显示。第 13 天 60 帧要 22 毫秒一帧，
+# 人一多就比原速还慢。第 48–50 天原速：不能暂停、全程实时，第 50 天的过场走真实时间。
+# 环境变量 LC_TURBO=0 关掉（对照、验收用）。
+# 第 1–45 天 15 帧：没有核心和调律者，操控器每条命令占一帧（67 毫秒），慢一点只会让自己吃亏；第 46、47 天要打调律者，用 30 帧。
+TURBO = {"fps": 30, "lag": 0.1}
+TURBO_TRAIN = {"fps": 15, "lag": 0.1}
+TURBO_TRAIN_LAST = 45
+TURBO_LAST_DAY = 47
+
+
+def turbo(day: int | None) -> dict | None:
+    from .clock import show_mode
+    return None if show_mode() or os.environ.get("LC_TURBO") == "0" or not day or day > TURBO_LAST_DAY else dict(TURBO_TRAIN if day <= TURBO_TRAIN_LAST else TURBO)
 
 
 UPPER = ("MALKUT", "YESOD", "HOD", "NETZACH")
@@ -58,7 +82,7 @@ LATE_EXTRACT_MIN_RISK = "WAW"
 # 常驻任务：从 fromDay 起的非核心日都可能完成；达标当天能源满就收工（plan.md 2.2）
 # 第 5 周目：霍德第 19 天结束才 4 级，304 最早第 20 天早上领。
 # 第 6 周目：霍德第 11–15 天扩（第 14 天结束 4 级），霍德 10 第 17 天打，304 第 18 天早上领。
-STANDING = {5: [{"id": 304, "fromDay": 20}], 6: [{"id": 304, "fromDay": 18}], 7: [], 8: [], 9: []}
+STANDING = {5: [{"id": 304, "fromDay": 20}], 6: [{"id": 304, "fromDay": 18}], 7: [], 8: [], 9: [], 10: []}
 STANDING_MISSIONS = STANDING[5]   # 旧名（第 5 周目）；按周目取用 standing_missions()
 
 
@@ -83,7 +107,7 @@ STAFF_TARGETS_RUN8 = {5: 6, 10: 10, 15: 15, 20: 20, 25: 24, 30: 28, 35: 30, 40: 
 # 第 21 天起部门一开就雇满（每个新开的部门 5 个位置，第 21 天 25、提法列特 2 开了 30、格布拉 35、赫塞德 40；plan_hires 按容量封顶）：
 # LOB 有富余（第 21 天 29 点，雇 20 人只要 20 点），早雇的人能赶上第 21–30 天的长加班练到 L5（plan.md 12.25）。
 STAFF_TARGETS_RUN9 = {5: 6, 10: 10, 15: 15, 20: 20, 25: 30, 30: 35, 35: 40, 40: 42, 45: 45, 48: 45}
-STAFF = {5: STAFF_TARGETS, 6: STAFF_TARGETS_RUN6, 7: STAFF_TARGETS_RUN7, 8: STAFF_TARGETS_RUN8, 9: STAFF_TARGETS_RUN9}
+STAFF = {5: STAFF_TARGETS, 6: STAFF_TARGETS_RUN6, 7: STAFF_TARGETS_RUN7, 8: STAFF_TARGETS_RUN8, 9: STAFF_TARGETS_RUN9, 10: STAFF_TARGETS_RUN9}
 
 # 计划假定主力身上能穿的 WAW+ 护甲件数（{从这一天起: 件数}），validate 用它检查 STAFF 和门槛一致；实际件数由
 # prepare.waw_hire_cap 在部署时按仓库现货和穿戴要求再卡一次（雇人不会把门槛推过现货）。
@@ -97,7 +121,7 @@ STAFF = {5: STAFF_TARGETS, 6: STAFF_TARGETS_RUN6, 7: STAFF_TARGETS_RUN7, 8: STAF
 # 开新档前重核（第 7 周目第 40 天部署，2026-12-15）：第 39 天又死 12 人，荣耀之羽、Da Capo 随人丢了 -> WAW 护甲 4 件（绿色枝干、沉醉、
 # 月光、目灯）+ ALEPH 1 件（新星之声）= 5 件；武器 WAW 5 件 + CENSORED。第 30 天前要买到 2 件（ARMOR_FARM）、第 31、36 天前各再 1 件；
 # 实际招人由 prepare.waw_hire_cap 按现货卡（插件 day.start 也按现货拒绝），买不到时人数自动降；第 25 天部署时对照现货复核。
-WAW_ARMOR_PLAN = {6: {1: 8, 30: 10}, 7: {1: 8, 30: 10}, 8: {1: 5, 30: 4, 31: 5, 33: 7, 36: 8}, 9: {1: 5, 30: 7, 36: 8}}
+WAW_ARMOR_PLAN = {6: {1: 8, 30: 10}, 7: {1: 8, 30: 10}, 8: {1: 5, 30: 4, 31: 5, 33: 7, 36: 8}, 9: {1: 5, 30: 7, 36: 8}, 10: {1: 14}}
 # 第 8 周目第 30 天重排（plan.md 12.11）：新星之声第 29 天随人丢了 -> 4 件；第 31 天用碧蓝新星的 193 PE 买回（150）= 5；
 # 梦中的洋流（第 31 天进设施，观察已满，沉醉 40 PE ×2）做两天 = 7；绝望骑士（knowledge farm，还差 131 PE）= 8。
 # 不够时不靠 force：prepare.deploy 按插件的 startBlockers 让排名低的人当天待命（bench_plan），至少留 DUSK_MIN_DEPLOY 人。
@@ -136,7 +160,7 @@ L5_RESERVE = {"fromDay": 15, "lob": 4, "mission": 304}
 L5_CANDIDATES = {"霍斯": None, "Kim Nari": "RW", "莱因哈特": "RB", "塔季扬娜": "RB", "罗伯特斯": "RB"}
 # 第 6 周目（plan.md 1.5）：不按名字，fromDay 起每天取活着、还不到 L5 的属性等级和最高的 n 人（与 prepare.spare_lob_upgrades 的
 # LOB 去向同一批人）。第 5 周目第 9–13 天专心练、天天加班时每人每天约 +1.2 级，第 14–17 天被打乱时只有 +0.4–0.7。
-L5_POOL = {6: {"fromDay": 6, "n": 6}, 7: {"fromDay": 6, "n": 8}, 8: {"fromDay": 6, "n": 8}, 9: {"fromDay": 6, "n": 8}}
+L5_POOL = {6: {"fromDay": 6, "n": 6}, 7: {"fromDay": 6, "n": 8}, 8: {"fromDay": 6, "n": 8}, 9: {"fromDay": 6, "n": 8}, 10: {"fromDay": 6, "n": 8}}
 
 
 def l5_pool(day: int | None, run: int | None = None) -> dict | None:
@@ -153,7 +177,7 @@ def l5_pool(day: int | None, run: int | None = None) -> dict | None:
 # 才打得动，第 6 周目不做 703；提法列特核心（第 37–40 天）之后的第 41 天起才收，只为攒观察和 PE（第 7 周目 703、比纳 903）。
 # 第 7 周目（plan.md 第 0 节第 7 周目）：第 18 天起收（extract_risk late 18）。第 18 天抽到的进聂扎克（当天扩建的部门），上层核心已完成，
 # 不熔毁（CreatureOverloadManager.ActivateOverload:149）；抽取日 Day.aleph_hunt 没有目标就用二次提取（story.aleph_reroll）。
-ALEPH_TARGETS_BY_RUN = {5: 99, 6: 41, 7: 18, 8: 18, 9: 99}       # 第 9 周目 703 已完成，不再为它收 ALEPH
+ALEPH_TARGETS_BY_RUN = {5: 99, 6: 41, 7: 18, 8: 18, 9: 99, 10: 99}       # 第 9 周目 703 已完成，不再为它收 ALEPH
 # 从这一天起，收集日的候选里有能正常收的也拿去为缺的 ALEPH 重抽（story.aleph_reroll 的 free 分支；plan.md 12.2）。之前的收集日只在
 # 三个候选全被拦时才重抽。第 7 周目 7 次 ALEPH 重抽 0 次抽到目标、3 次换来三个 never（大鸟、尸山 ×2）；第 8 周目第 28 天起
 # （703 要在第 33–36 天打完，缺一只就整条路线停）才值得冒这个险。第 7 周目保留原行为（0），只加"目标已到齐不重抽"。
@@ -192,7 +216,7 @@ def aleph_targets(run: int | None = None) -> dict:
     """ALEPH_TARGETS 加上这个周目开始加分的天（ALEPH_TARGETS_BY_RUN；没有的周目按 late 23）。
     mission = 收集是为了哪个任务：它完成就不再重抽（story.aleph_reroll）。第 9 周目起是 903 和第 46 天的装备来源（WANT_903）。"""
     r = run_of(run)
-    if r == 9:
+    if r >= 9:
         return {"fromDay": min(WANT_903.values()), "urgentDay": 0, "codes": tuple(WANT_903), "backup": (), "mission": None}
     return {"fromDay": ALEPH_TARGETS_BY_RUN.get(r, 23), "urgentDay": ALEPH_REROLL_URGENT.get(r, 0), **ALEPH_TARGETS}
 # 第 13 天"首批 WAW/ALEPH 只选清单里的"（plan.md 3.1 第 2 条，第 5 周目已过）：当时的 ALEPH 目标和备选
@@ -797,6 +821,16 @@ ARMOR_GOAL = 14              # WAW 以上护甲（MILESTONES_9 第 45 天）：�
 REROLL_KEEP_SCORE = 0.0
 # 第 46 天会被黑调律者清零放出来、成片死人的（game-api.md「第 46 天实测」）：除非别的候选更差，不收。三只的 E.G.O 都已买满。
 AVOID_46 = {"O-02-101": 100, "T-02-71": 100, "O-05-76": 100}
+# 第 10 周目加上三只能放行的 ALEPH：CENSORED 第 9 周目第 43 天收下、第 46 天被黑放出来毁了第 1 次尝试；沉默乐团出逃清空能源；碧蓝新星
+# 出逃全设施白伤。它们的 E.G.O 已经攒够（903 完成），收进来只剩坏处。候选里能收的只有这些时重抽一次（story.bad_tools_904）。
+AVOID_46_RUN10 = {**AVOID_46, "O-03-89": 100, "T-01-31": 100, "O-03-93": 100}
+
+
+def avoid_46(run: int | None = None) -> dict:
+    r = run_of(run)
+    return AVOID_46_RUN10 if r >= 10 else AVOID_46 if r == 9 else {}
+
+
 # 仓库第 21 天（2026-12-16 equip.list）：ALEPH 8 件、WAW 以上护甲 12 件、对黑输出 115.6、红伤 WAW 以上武器 0 把。
 STOCK_9 = {"aleph": 8, "waw_armor": 12, "red": 0, "black": 115.6}
 # 每只来源按购买顺序的 PE 价格；第一项已加上观察缺口（codex.progress）。
@@ -813,6 +847,12 @@ MILESTONES_9 = {
     35: {"l5": 35, "aleph": 8, "w80": 35, "black": 115}, 39: {"l5": 38, "aleph": 8, "w80": 38, "black": 120},
     45: {"l5": 40, "aleph": 8, "w80": 40, "waw_armor": 14, "black": 130}}
 # 红武器按对黑输出算，不按件数（plan.md 12.25）：红 HE（血之渴望 6.1）比不少 WAW 高，ALEPH 白伤 16 比红 WAW 12 高
+# 第 10 周目：第 2 天起就不封顶练级（没有熔毁），按第 9 周目第 11 天才开始练的实际人数往前提
+MILESTONES_10 = {
+    5: {"l5": 3}, 10: {"l5": 8}, 15: {"l5": 14}, 20: {"l5": 19}, 25: {"l5": 25}, 30: {"l5": 32, "waw_armor": 14},
+    35: {"l5": 37, "w80": 37, "black": 130}, 39: {"l5": 40, "w80": 40, "black": 130},
+    45: {"l5": 42, "aleph": 8, "w80": 42, "waw_armor": 14, "black": 130}}
+MILESTONES = {9: lambda: MILESTONES_9, 10: lambda: MILESTONES_10}
 DAY46_NEED = {"l5": 40, "w80": 40, "black": 130, "aleph": 8}     # plan.md 12.22「第 9 周目要求」+ 903
 # 903（第 39 天判定，按件数）之前 ALEPH 装备一律放仓库：穿着的人死了就少一件，8 件正好够。第 40、41 天是普通日，用不上；
 # 第 42 天起（比纳核心 905 起死亡不再丢装备）再拿出来。prepare._inventory / _equip 执行，交接文件每天核对件数。
@@ -835,9 +875,33 @@ NO_CAP = 99
 # （train_room）。plan.md 12.25。
 # 第 31–40 天照旧：赫塞德核心已完成，不熔毁；第 36 天起只有比纳部门（第 36 天 1 只，第 39 天 4 只）会熔毁，L8 时也最多这 4 只，
 # 黄昏 L6–7、午夜 L8 的规则没有变（CheckOrdealActivate），只是每级的槽变长：第 34 天 13 格、第 39 天 14 格（overflowValue）。
-TRAIN_DAYS = {9: (11, 40)}
+# 第 10 周目：九个核心都完成，全设施整局都不熔毁（CreatureOverloadManager.ActivateOverload 跳过 clearedBossMissions），第 2–10 天最多
+# 只有黎明，所以从第 2 天练到第 45 天。第 1 天只有一罪与百善，练不了什么。
+TRAIN_DAYS = {9: (11, 40), 10: (2, 45)}
 TRAIN_AFTER_CORES = {9: (44, 45)}      # 第 43 天两个下层核心都完成：所有部门都不再熔毁，剩下两天练级（属性上限 130，plan.md 12.28）
 TRAIN_SECONDS = 1800.0       # 练级日的工作日长度（游戏秒）；到点且能源达标就收工
+# 第 10 周目实测（每天 1800 秒）：新人 2–3 天到 L5，第 9 天 10 人全 L5、老队员每项 88–121。练满没有必要：第 20 天前 900 秒，之后 1200 秒
+# （第 26 天起多半先被 L8 的槽拦住），到第 45 天仍有 25 天以上的余量。
+TRAIN_SECONDS_10 = ((1, 900.0), (21, 1200.0))
+# 实测能源 80–350 秒就达标，之后全是练级；第 4 天起几乎每天全员 L5，第 45 天 46 人全 L5（要求 40）。所以队伍跟得上时缩短，跟不上才练满上面的时长。
+TRAIN_SHORT_10 = ((1, 450.0), (21, 600.0))
+TRAIN_L5_SHARE = 0.75       # L5 占全员的比例不到这个数 = 新人多，练满
+
+
+def train_behind(day: int | None, levels: list[int]) -> bool:
+    """练级进度跟不上：L5 不到 3/4，或第 36 天起还有人不到 L5（离第 46 天只剩 10 天）。"""
+    l5 = sum(x >= 5 for x in levels)
+    return l5 < TRAIN_L5_SHARE * len(levels) or (day or 0) >= 36 and l5 < len(levels)
+
+
+def train_seconds(day: int | None, run: int | None = None, levels: list[int] | None = None) -> float:
+    """levels = 在场员工的等级；不给就按练满算。"""
+    if run_of(run) < 10:
+        return TRAIN_SECONDS
+    table = TRAIN_SHORT_10 if levels and not train_behind(day, levels) else TRAIN_SECONDS_10
+    return [s for d, s in table if (day or 0) >= d or d == 1][-1]
+
+
 # 一天要做上百次工作，单次门槛要比平常严得多：0.1% × 150 次 ≈ 每天 0.1 人以内（实际绝大多数工作是 0）
 TRAIN_RISK = {"death": 0.001, "panic": {"W": 0.003, "P": 0.003, "R": 0.005, "B": 0.01}, "drop": {"1": 0.02}}
 
@@ -846,20 +910,23 @@ def train_day(day: int | None, run: int | None = None) -> bool:
     return any(lo <= (day or 0) <= hi for lo, hi in (d.get(run_of(run), (0, -1)) for d in (TRAIN_DAYS, TRAIN_AFTER_CORES)))
 
 
+# L8 的槽在 1 格之外再多留几格：多出一次午夜就要重打一天，少做一份工作没有代价（第 10 周目第 27 天多派一份，绿色午夜）
+TRAIN_SPARE = {10: 1}
+
+
 def train_room(state: dict, inflight: int, day: int | None) -> int | None:
     """练级日（有午夜的日子）L8 还能再开几份工作：槽留 1 格不满，满了就出午夜。None = 不限。inflight = 已派还没开工的。"""
     g, mx = state.get("meltdownGauge"), state.get("meltdownMax")
     if not ordeal_possible(day, "MIDNIGHT") or g is None or not mx or (state.get("meltdownLevel") or 0) < 8:
         return None
-    return max(0, mx - 1 - g - inflight)
+    return max(0, mx - 1 - TRAIN_SPARE.get(run_of(None), 0) - g - inflight)
 
 
 def milestone(day: int, run: int | None = None) -> tuple[int, dict]:
     """下一个（含当天）里程碑：(哪天结束前, {项: 至少}）。没有里程碑表的周目、第 45 天以后返回 (0, {})。"""
-    if run_of(run) != 9:
-        return 0, {}
-    d = next((d for d in sorted(MILESTONES_9) if day <= d), None)
-    return (d, MILESTONES_9[d]) if d else (0, {})
+    ms = MILESTONES[run_of(run)]() if run_of(run) in MILESTONES else {}
+    d = next((d for d in sorted(ms) if day <= d), None)
+    return (d, ms[d]) if d else (0, {})
 
 
 def milestone_gap(day: int, have: dict, run: int | None = None) -> str:
@@ -935,7 +1002,30 @@ def _run9() -> dict[int, Day]:
     return out
 
 
-RUNS = {5: _run5, 6: _run6, 7: _run7, 8: _run8, 9: _run9}
+def _run10() -> dict[int, Day]:
+    """第 10 周目（plan.md 第 13 节）：扩建、抽取沿用第 9 周目；没有核心日、没有任务日。
+    - 第 2–45 天全是练级日（TRAIN_DAYS[10]），规则同第 9 周目第 11–40 天：猩红、绿色黄昏打掉接着练，琥珀达标就收工，午夜前留 1 格。
+    - 核心（905）奖励让死亡不丢装备，ALEPH 装备从第 1 天就穿（ALEPH_STORE 没有第 10 周目）。
+    - 抽取仍只收观察满的（observed_only）：成功率已知、少一类风险，和图鉴无关。"""
+    out = {}
+    task = {1: "全员穿仓库里最好的护甲（ALEPH 也穿：死亡不再丢装备）；核对 LOB 和研究是否保留",
+            2: "从今天起不封顶练级（整局没有熔毁），到点收工（train_seconds）", 21: "打掉猩红、绿色黄昏接着练，琥珀收工",
+            26: "加班到 L8 槽差 1 格，不出午夜", 36: "九个核心早已完成，比纳、侯克玛部门也不熔毁",
+            45: "补人、买装备，备份存档，为第 46 天准备"}
+    for n, d in _run9().items():
+        if n >= 46:
+            out[n] = d
+            continue
+        tr = train_day(n, 10)
+        out[n] = replace(d, cores=(), core_required=False, mission=None, mission_cap=None, makeup=(), task=task.get(n, ""),
+                         overtime_cap=NO_CAP if tr else d.overtime_cap, extract=d.extract.replace("（904）", ""),
+                         ordeal="黎明、正午、黄昏" if n > 20 else "黎明、正午" if n > 10 else "黎明" if n > 5 else "",
+                         staffing="；".join(x for x in (f"{STAFF[10][n]} 人" if n in STAFF[10] else "",
+                             "里程碑 " + "、".join(f"{k} ≥{v}" for k, v in MILESTONES_10[n].items()) if n in MILESTONES_10 else "") if x))
+    return out
+
+
+RUNS = {5: _run5, 6: _run6, 7: _run7, 8: _run8, 9: _run9, 10: _run10}
 
 
 def days(run: int | None = None) -> dict[int, Day]:
@@ -1095,6 +1185,8 @@ def validate(run: int | None = None) -> list[str]:
         errs += _validate_run7(ds, run)
     if run == 9:
         errs += _validate_run9(ds)
+    if run == 10:
+        errs += _validate_run10(ds)
     return errs
 
 
@@ -1141,6 +1233,34 @@ def _validate_run9(ds: dict[int, Day]) -> list[str]:
             if xr.tier(by_code.get(c)) == xr.NEVER:
                 errs.append(f"run 9 day {n}: whitelist has never-tier {c}")
     return errs + _validate_ego9(ds) + _validate_extract(ds, 9)
+
+
+def _validate_run10(ds: dict[int, Day]) -> list[str]:
+    """第 10 周目：没有核心、没有任务；第 2–45 天不封顶；里程碑够第 46 天；抽取白名单里没有 never 级和第 46 天的杀手。"""
+    from . import extract_risk as xr
+    from . import knowledge as kb
+    if sorted(ds) != list(range(1, 51)):
+        return ["run 10: plan days 1-50"]
+    errs = []
+    by_code = {c.get("code"): i for i, c in kb.codex().items()}
+    for n, d in ds.items():
+        if d.cores or d.core_required or d.mission or d.makeup:
+            errs.append(f"run 10 day {n}: every core and mission is already done")
+        if 2 <= n <= 45 and d.overtime_cap != NO_CAP:
+            errs.append(f"run 10 day {n}: training days have no overtime cap")
+        codes = set((d.extract_only or {}).get("codes", ())) | set(d.extract_want)
+        if codes & set(avoid_46(10)) or any(xr.tier(by_code.get(c)) == xr.NEVER for c in codes):
+            errs.append(f"run 10 day {n}: whitelist has a never-tier or day-46 killer {sorted(codes)}")
+        if aleph_stored(n, 10):
+            errs.append(f"run 10 day {n}: gear is not lost on death any more, wear the ALEPH E.G.O")
+    last, prev = max(MILESTONES_10), {}
+    errs += [f"run 10: day-{last} milestone {k} < day-46 need {v}" for k, v in DAY46_NEED.items() if MILESTONES_10[last].get(k, 0) < v]
+    for n in sorted(MILESTONES_10):
+        errs += [f"run 10 day {n}: milestone {k} decreases" for k, v in MILESTONES_10[n].items() if v < prev.get(k, 0)]
+        prev = {**prev, **MILESTONES_10[n]}
+        if MILESTONES_10[n].get("l5", 0) > (staff_target(n, 10) or 0):
+            errs.append(f"run 10 day {n}: l5 milestone above the staff target")
+    return errs + _validate_extract(ds, 10)
 
 
 def _validate_ego9(ds: dict[int, Day]) -> list[str]:
@@ -1274,7 +1394,7 @@ def plan_json(run: int | None = None) -> dict:
                             "task": d.task}
     return {"source": "client/lobotomy_ctl/schedule.py (generated; do not edit)", "run": run, "days": out_days,
             "coreAfter": CORE_AFTER, "standingMissions": standing_missions(run),
-            "lateExtract": {"fromDay": LATE_EXTRACT_DAY_9 if run_of(run) == 9 else LATE_EXTRACT_DAY, "minRisk": LATE_EXTRACT_MIN_RISK},
+            "lateExtract": {"fromDay": LATE_EXTRACT_DAY_9 if run_of(run) >= 9 else LATE_EXTRACT_DAY, "minRisk": LATE_EXTRACT_MIN_RISK},
             "knowledge": knowledge.export()}
 
 

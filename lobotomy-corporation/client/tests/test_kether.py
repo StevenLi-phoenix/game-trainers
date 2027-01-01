@@ -154,6 +154,12 @@ def test_aleph_out():
     assert {a[1]["target"] for a in acts if a[0] == "agent.suppress"} == {3}
 
 
+def test_day47_claw_evade():
+    claw = {"id": 9, "kind": "ordeal", "ordealType": "FixerClaw", "hp": 3000}
+    s = {"coreSuppression": "KETHER", "day": 47, "meltdownLevel": 9, "hostiles": [claw]}
+    assert kt.evading(s) and not kt.evading(dict(s, meltdownLevel=2)) and not kt.evading(dict(s, day=46))
+
+
 def test_claw_rabbits():
     """爪一出现就清空它的部门、叫兔子；兔子走了人才上。收容室里的人不动。"""
     wd = Wd()
@@ -277,8 +283,21 @@ def test_claw_phase():
     assert not kt.Claw.ulting(k, dict(h, hp=100), 19)
     ph[0] = "CAPSULE_ALL"
     assert k.ulting(dict(h, hp=700), 21) and k.ult == 21
-    ph[0] = "SKILL_GREEN"
-    assert not k.ulting(h, 40) and k.ult is None
+    ph[0] = "SKILL_GREEN"           # 大招后回血：还躲着；站起来才出来
+    assert k.ulting(h, 40)
+    ph[0] = "DEFAULT"
+    assert not k.ulting(h, 48) and k.ult is None
+    # 第 10 周目第 46 天第 2 次：趴着决定躲 -> 站起来那 1 秒（DEFAULT）仍然躲 -> 引导 -> 放完才出来
+    k, seq = kt.Claw(wd), []
+    for t, p, hp in ((100, "GROGGY", 2300), (109, "GROGGY", 1500), (110, "GROGGY", 740), (112, "DEFAULT", 730), (113, "CAPSULE_ALL", 730),
+                     (124, "SKILL_ALL", 730), (140, "SKILL_GREEN", 730), (141, "DEFAULT", 880)):
+        ph[0] = p
+        seq.append(k.ulting(dict(h, hp=hp), t))
+    assert seq == [False, False, True, True, True, True, True, False], seq
+    # 实测输出高（164/秒）：剩 550 还趴着就继续打，不躲
+    k = kt.Claw(wd)
+    ph[0] = "GROGGY"
+    assert not k.ulting(dict(h, hp=2255), 100) and not k.ulting(dict(h, hp=550), 109)
 
 
 def test_day47():
@@ -292,6 +311,31 @@ def test_day47():
     x = {"id": 22, "metaId": 100035, "risk": "WAW", "workable": True, "qliphoth": 2, "qliphothMax": 2, "sefira": "MALKUT"}
     pick = lambda e, p=.9: workday.pick_work([ag], [x], {"1": {"22": dict.fromkeys("RWBP", p)}}, need_pe=set(), over={}, taken=set(), worked_level={22: 3}, meltdown_level=3, locked={}, energy=e)
     assert pick(13.0) and not pick(30.0) and not pick(None)
+
+
+def test_day47_risk_cache():
+    """同一局连续决策，包含原地修改、门槛变化、拒绝顺序。"""
+    from unittest.mock import patch
+    agents = [dict(F(i), state="IDLE", level=5, sefira="MALKUT", R=5, W=5, B=5, P=5) for i in (1, 2)]
+    x = dict(id=22, metaId=100035, risk="WAW", workable=True, qliphoth=2, qliphothMax=2, sefira="MALKUT")
+    matrix = {str(i): {"22": dict.fromkeys("RWBP", p)} for i, p in ((1, .9), (2, .5))}
+    cache, over = {}, {"_risk": {"drop": {"2": .1}}}
+
+    def pick(memo, e):
+        rejects = []
+        jobs = workday.pick_work(agents, [x], matrix, need_pe=set(), over=over, taken=set(), worked_level={},
+                                 meltdown_level=3, locked={}, energy=e, rejects=rejects, risk_cache=memo)
+        return jobs, rejects
+
+    jobs, rejects = pick(None, 13)
+    assert jobs and rejects and pick(cache, 13) == (jobs, rejects)
+    with patch.object(workday.wv, "evaluate", side_effect=AssertionError("重复评估")):
+        assert pick(cache, 30) == ([], rejects)
+    for obj, name, val in [(agents[0], "sp", 3), (agents[0]["combat"]["defense"], "B", 5),
+                           (matrix["1"]["22"], "W", .3), (over["_risk"]["drop"], "2", 1),
+                           (x, "qliphoth", 1), (agents[0], "hp", 2), (agents[1], "state", "MANAGE")]:
+        obj[name] = val
+        assert pick(cache, 5) == pick(None, 5)
 
 
 def test_weak_fixers():
@@ -331,6 +375,13 @@ def test_evade():
     s = dict(K, day=47, meltdownLevel=6, meltdownGauge=10, meltdownMax=15, hostiles=[FX(1, "FixerBlack")], agents=[], creatures=[])
     assert kt.evading(s) and not kt.evading(dict(s, meltdownLevel=3)) and not kt.evading(dict(s, day=46))
     assert kt.evade_room(s) == 5 and kt.evade_room(dict(s, creatures=[{"id": 1, "state": "WORKING"}])) == 4 and kt.evade_room(dict(s, meltdownLevel=5, creatures=[{"id": 1, "state": "WORKING"}])) == 5
+    last = dict(s, meltdownGauge=14, creatures=[dict(id=1, state="WORKING"), dict(id=2, state="WAIT")])
+    panic = dict(last, agents=[dict(panic=True)])
+    assert kt.evade_room(last) == 0 and kt.evade_room(panic) == 1
+    assert not kt.evade_room(dict(panic, meltdownLevel=7))
+    assert not kt.evade_room(dict(panic, agents=[dict(dead=True, panic=True)]))
+    assert not kt.evade_room(dict(panic, agents=[dict(state="CANNOT_CONTROLL", panic=False)]))
+    assert not kt.evade_room(dict(panic, agents=[dict(panic=True), dict(state="MANAGE", target=2)]))
     assert kt.extra_jobs(dict(s, meltdownLevel=2)) == kt.FARM47 and 100058 not in kt.extra_jobs(dict(s, meltdownLevel=3)) and not kt.extra_jobs(s)
     wd = Wd()
     wd.bullet_t = {}
@@ -351,6 +402,30 @@ def test_special_button():
     m = {"1": {"39": dict.fromkeys("RWBP", .5), "5": dict.fromkeys("RWBP", .5)}}
     malkut.drop_special(m, wm, [{"id": 39, "metaId": 100056}, {"id": 5, "metaId": 100035}])
     assert "R" not in m["1"]["39"] and "W" in m["1"]["39"] and "R" in m["1"]["5"]
+    # 魔弹射手（第 14 周目第 47 天）：映射到 B 的工作去掉；按钮没打乱时去掉 B 本身
+    m = {"1": {"15": dict.fromkeys("RWBP", .5)}}
+    malkut.drop_special(m, wm, [{"id": 15, "metaId": 100103}])
+    assert set(m["1"]["15"]) == set("RBP")
+    m = {"1": {"15": dict.fromkeys("RWBP", .5)}}
+    malkut.drop_special(m, None, [{"id": 15, "metaId": 100103}])
+    assert set(m["1"]["15"]) == set("RWP")
+
+
+def test_refused_room():
+    """同一间连着两次派不进去就停派；人不空闲不算；成功一次清零。"""
+    import types
+    from lobotomy_ctl.play import workday
+    said = []
+    wd = types.SimpleNamespace(refused={}, REFUSED_HOLD=60.0, ctx=types.SimpleNamespace(say=said.append))
+    note = lambda r: workday.Workday._note_refused(wd, ("agent.work", {"agent": 1, "creature": 15, "work": "B"}), r)
+    note({"ok": False, "error": "agent is not orderable (state=WORK)"})
+    assert not wd.refused
+    note({"ok": True, "result": {"special": True}})
+    assert wd.refused[15][0] == 1 and not said
+    note({"ok": False, "error": "work window did not open (cooldown / special restriction / rabbit squad)"})
+    assert wd.refused[15][1] > __import__("time").time() + 50 and len(said) == 1
+    note({"ok": True, "result": {"skill": 1, "accepted": True}})
+    assert 15 not in wd.refused
 
 
 def test_wave():
@@ -366,6 +441,109 @@ def test_wave():
     acts = []
     assert fx.wave(s, low, [w], acts, 11) and [a[1]["target"] for a in acts] == [1, 2] and all(a[1]["type"] == "RESIST_W" for a in acts)
     assert not fx.wave(s, low, [w], [], 12)
+
+
+def test_amplified_wave():
+    wd = Wd()
+    wd.bullet_t = {}
+    fx = kt.Fixers(wd)
+    s = dict(K, day=48, lit={"W"}, bullets={"current": 4, "unlocked": ["RESIST_W", "RECOVER_MENTAL"]})
+    w = FX(2, "FixerWhite")
+    ags = {i: F(i) for i in range(5)}
+    ags[0]["sp"] = 15  # 没挨打
+    assert not fx.wave(s, ags, [w], [], 10)
+    for i in range(1, 5):
+        ags[i]["sp"] = 60 if i == 1 else 90
+    acts = [("bullet.fire", {"type": "RESIST_P", "target": 7})]
+    assert fx.wave(s, ags, [w], acts, 11)
+    assert [(a["target"], a["type"]) for _, a in acts[1:]] == [(1, "RESIST_W"), (1, "RECOVER_MENTAL"), (2, "RESIST_W")]
+    ags[1]["sp"] = 45
+    acts = []
+    fx.wave(s, ags, [w], acts, 12)
+    assert not acts
+    hit = dict(type="dmg", src="FixerOrdeal", dtype="W", sp=15, agent=1)
+    s["events"] = [hit, dict(hit, agent=2), dict(hit, agent=3, src="泰迪熊")]
+    ags[1]["sp"] = 25
+    ags[2].update(sp=0, panic=True)
+    fx.wave(s, ags, [w], acts, 13)
+    assert [a["target"] for _, a in acts] == [1, 1]
+    s["events"] = [dict(hit, src="泰迪熊")]
+    for a in ags.values():
+        a["sp"] -= 5
+    assert not fx.wave(s, ags, [w], [], 19)
+
+
+def test_contact_shields():
+    wd = Wd()
+    wd.bullet_t = {}
+    fx = kt.Fixers(wd)
+    hood = dict(metaId=kt.RED_HOOD, passage="group@1", hp=1000)
+    s = dict(K, day=48, hostiles=[hood, FX(8, "FixerPale", "a@creature")],
+             bullets={"current": 5, "unlocked": ["RESIST_R", "RESIST_P"]})
+    agents = [F(1), F(2, hp=70, state="MANAGE"), F(3, at="a@creature"), F(4, hp=20, panic=True), F(5, at=None)]
+    acts = []
+    fx.contact_shields(s, agents, acts, 10)
+    assert [(a["target"], a["type"]) for _, a in acts] == [(2, "RESIST_R"), (3, "RESIST_P")]
+    acts = []
+    fx.contact_shields(s, agents[1:], acts, 11)
+    assert not acts
+    s["bullets"]["unlocked"] = []
+    fx.contact_shields(s, agents, acts, 30)
+    assert not acts
+
+
+def test_pale_reserve_for_white():
+    wd = Wd()
+    wd.bullet_t = {}
+    fx = kt.Fixers(wd)
+    pale, white = FX(7, "FixerPale", "a@creature"), FX(8, "FixerWhite")
+    s = dict(K, day=48, lit={"W", "P"}, hostiles=[pale, white],
+             bullets={"current": 4, "unlocked": ["RESIST_P"]})
+    acts = []
+    a = F(1, at="a@creature")
+    fx.contact_shields(s, [a], acts, 10)
+    assert not acts and not wd.bullet_t
+    white["hp"] = 0
+    fx.contact_shields(s, [a], acts, 11)
+    assert acts[-1][1]["type"] == "RESIST_P"
+    white["hp"] = 1000
+    s.update(day=49, lit=set())
+    fx.contact_shields(s, [a], acts, 30)
+    assert len(acts) == 1
+    s["hostiles"].append(dict(metaId=kt.RED_HOOD, passage="a@creature", hp=1000))
+    s["bullets"].update(current=6, unlocked=["RESIST_R", "RESIST_P"])
+    fx.contact_shields(s, [a], acts, 31)
+    assert [p["type"] for _, p in acts] == ["RESIST_P", "RESIST_R"]
+
+
+def test_evade49_heal_budget():
+    w = workday.Workday(type("Ctx", (), dict(c=None, day=49, ov={}, log=lambda self, m: None))())
+    s = dict(K, day=49, meltdownLevel=9, hostiles=[FX(8, "FixerRed")],
+             bullets=dict(current=18, unlocked=["RECOVER_HP"]))
+    acts = []
+    w._bullets(s, [F(1, hp=20)], acts, 5)
+    assert not acts
+    w.burst_fired = True
+    w._bullets(dict(s, day=48), [F(1, hp=20)], acts, 6)
+    assert not acts
+    w._bullets(s, [F(1, hp=20)], acts, 7)
+    assert [p["type"] for _, p in acts] == ["RECOVER_HP"]
+
+
+def test_stage_deaths():
+    class Log:
+        def call(self, cmd, **kw):
+            assert cmd == "agent.damage" and kw["deaths"]
+            hit = dict(agent=1, name="a1", t=101, died=True, source="AgentManager.OnStageEnd")
+            return [hit, hit, dict(hit, agent=2, source="Uncontrollable_Baku.OnStageEnd"),
+                    dict(hit, agent=3, name="a3", t=10), dict(hit, agent=9)]
+
+    s = dict(playTime=100, agents=[F(1, panic=True), F(2, name="a1", state="CANNOT_CONTROLL"), F(3, panic=True)])
+    rows = workday.death_causes(Log(), [], s)
+    assert len(rows) == 2 and "末帧恐慌" in rows[0] and "末帧失控" in rows[1]
+    s["agents"].append(F(4, dead=True))
+    assert workday.death_causes(Log(), ["a4(L5)"], s)[-1] == "a4(L5) 死因未知"
+    assert not workday.death_causes(None, [])
 
 
 def test_sync_and_guard():
@@ -452,6 +630,25 @@ def test_red_laser():
     assert [a[1]["target"] for a in acts] == [2] and 3 in fx.out
 
 
+def test_red_laser_heal():
+    wd = Wd()
+    wd.bullet_t = {}
+    fx = kt.Fixers(wd)
+    red = dict(FX(1, "FixerRed"), hp=200, attackLevel=4)
+    s = dict(K, day=47, meltdownLevel=3, bullets={"current": 5, "unlocked": ["RESIST_R", "RECOVER_HP"]})
+    a = F(1, at=red["passage"], d={"R": .8}, hp=79.9)
+    acts = []
+    fx.laser(s, {1: a}, [red], acts, 100)
+    assert acts == [("bullet.fire", {"type": "RECOVER_HP", "target": 1, "kind": "agent"})]
+    assert wd.bullet_t["h", 1] == 100
+    assert fx.laser_bullet(s, a, red, 105) == "RESIST_R"  # 已经发过治疗
+    assert fx.laser_bullet(dict(s, meltdownLevel=5), a, red, 120) == "RESIST_R"
+    assert fx.laser_bullet(s, dict(a, hp=55), red, 120) == "RESIST_R"  # 治完正好 80，仍会死
+    assert fx.laser_bullet(s, dict(a, maxHp=80), red, 120) == "RESIST_R"
+    assert fx.laser_bullet(s, F(2, d={"R": .49}, hp=40), red, 120) == "RESIST_R"
+    assert fx.laser_bullet(s, F(2, d={"R": .50}, hp=40), red, 120) == "RECOVER_HP"
+
+
 def test_firebird():
     """炎雀和调律者同走廊：不派人进去，里面的人撤到别的主房间。"""
     wd = Wd()
@@ -510,27 +707,29 @@ def test_upgrades():
     assert prepare.kether_upgrades(ags, 3 * c) == [(2, "W", 4), (3, "W", 4), (2, "R", 4)]
 
 
-def test_day49_never_pauses():
-    """第 49 天全天：time.pause / time.step / time.speed（直接发、放在 batch 里）客户端一律不发；别的天照常。源码里发这几条的地方都经过 Client.call。"""
+def test_push_never_pauses():
+    """第 48、49 天，客户端拒绝暂停、步进和调速，包括批量调用。"""
     from lobotomy_ctl.client import Client, GameError
     from lobotomy_ctl.play import common
     c = Client()
     c._connect = lambda: (_ for _ in ()).throw(ConnectionError("sent"))
     ctx = common.Ctx(c)
+    ctx.log = lambda m: None
 
     def sent(cmd, **kw):
         try:
             c.call(cmd, **kw)
         except GameError as e:
             return "refused by client" not in str(e)
-    ctx.day = 49
-    for cmd in ("time.pause", "time.step", "time.speed"):
-        assert not sent(cmd) and not sent("batch", cmds=[{"cmd": "manage.state"}, {"cmd": cmd, "args": {}}])
-        assert ctx.try_call(cmd) is None
+    for day in (48, 49):
+        ctx.day = day
+        for cmd in ("time.pause", "time.step", "time.speed"):
+            assert not sent(cmd) and not sent("batch", cmds=[{"cmd": "manage.state"}, {"cmd": cmd, "args": {}}])
+            assert ctx.try_call(cmd) is None
     assert sent("manage.state") and sent("time.resume") and sent("batch", cmds=[{"cmd": "agent.move"}])
     ctx.day = 50
     assert sent("time.pause") and sent("time.speed", level=3)
-    assert [kt.hands_off(d) for d in (48, 49, 50, None)] == [False, True, False, False]
+    assert [kt.hands_off(d) for d in (47, 48, 49, 50, None)] == [False, True, True, False, False]
 
 
 def test_day49_push():
@@ -555,6 +754,10 @@ def test_day49_push():
     melt = lambda t: dict(s, meltdowns=[{"creature": 7, "secondsLeft": t}])
     assert kt.burst_again(s, X(100002), 0) and not kt.burst_again(s, X(100002), 1) and kt.burst_leave(s, 100002, 1) and not kt.burst_leave(s, 100019, 1)
     assert not kt.burst_again(s, X(100019), 1) and not kt.burst_again(melt(50), X(100019), 1) and kt.burst_again(melt(10), X(100019), 1)
+    assert not kt.burst_again(s, X(100019, 1), 0) and kt.burst_again(s, X(100019, 2), 0) and not kt.burst_again(s, X(100056, 1), 0)
+    held = dict(s, creatures=[X(100019, 1), {"id": 8, "metaId": 100002, "qliphoth": 1}])
+    acts = [("agent.work", {"creature": 7}), ("agent.work", {"creature": 8}), ("agent.move", {"creature": 7})]
+    assert kt.guard49(held, acts) == acts[1:] and kt.guard49(dict(held, meltdowns=melt(10)["meltdowns"]), acts) == acts
     assert kt.burst_again(s, X(100056), 1) and not kt.burst_again(s, X(100056, 1), 1) and kt.burst_again(s, X(100059, 1), 3)
     assert kt.too_many(s, 10, 42) and not kt.too_many(s, 9, 42) and not kt.too_many(dict(s, meltdownLevel=6), 20, 42)
 
@@ -603,6 +806,8 @@ def test_day49_leave():
     assert m.run_workday(X(0), W) == {"status": "ended"} and len(n) == 3
     x = X(0)
     x.day, n[:] = 48, []
+    assert m.run_workday(x, W) == {"status": "ended"} and len(n) == 3
+    x.day, n[:] = 47, []
     try:
         m.run_workday(x, W)
         raise SystemExit("must raise")
@@ -652,6 +857,86 @@ def test_stop_rules():
     assert not w.stop(dict(fx)) and not w.stuck_reason
     w = wd(40, True)
     assert w.stop(dict(fx, coreSuppression="NONE")) and "FixerOrdeal" in w.stuck_reason
+    for can in (True, False):
+        w = wd(46, can)
+        w.claw.stuck = True
+        assert w.stop(dict(fx)) and "引导超时" in (w.fail_reason if can else w.stuck_reason)
+        assert "game.title" not in w.c.calls and "day.restart" not in w.c.calls
+
+
+def test_black_zero_clock():
+    """黑在会放出异想体的走廊：赶得及打死就不等人齐，赶不及就全撤；没有收容室或放出来无害的走廊照常打（第 10 周目第 46 天第 4 次）。"""
+    from lobotomy_ctl.play import prepare
+    assert kt.corridor("chokhmah-way6@creature") == "group@74"
+    red, tool, safe = {"id": 1, "metaId": 100032, "qliphoth": 3, "qliphothMax": 3}, {"id": 2, "metaId": 300095, "isKit": True, "qliphothMax": 0}, {"id": 3, "metaId": 100009, "qliphothMax": 0}
+    cells = {1: "chokhmah-way6@creature", 2: "chokhmah-way4@creature", 3: "left-down-way2@creature"}
+    every, loose = kt.cell_corridors([red, tool, safe], cells)
+    assert "group@74" in every and loose == {"group@74"} and kt.cell_corridors([dict(red, escaped=True), safe], cells)[1] == set()
+    wd = Wd()
+    wd.cell_of = cells
+    fx = kt.Fixers(wd)
+    h = {"id": 9, "kind": "ordeal", "ordealType": "FixerBlack", "hp": 1000, "maxHp": 1000, "passage": "group@74", "defense": kt.FIXER_DEF["FixerBlack"]}
+    s = {"creatures": [red, tool, safe]}
+    fx.pick = lambda h, pool, n, everyone=False: fx.eta.__setitem__(h["id"], eta[0]) or []
+    eta = [20.0]
+    assert fx.black_clock(s, [h], [], {}, 100.0) == set() and 9 in fx.rush and fx.late(h, [F(1, at="group@1")], 100.0) == []
+    for t in (105.0, 110.0, 115.0, 120.0):
+        hold = fx.black_clock(s, [h], [], {}, t)
+    assert hold == {"group@74"} and not fx.rush and round(fx.zero[9][0]) == 20        # 还剩 16 秒，打死要 20 秒：不进
+    assert fx.black_clock(s, [dict(h, passage="group@73")], [], {}, 125.0) == set() and round(fx.zero[9][0]) == 20       # 主房间里计时不走
+    for t in range(130, 155, 5):
+        fx.black_clock(s, [h], [], {}, float(t))
+    assert fx.zero[9][1] == fx.ZERO_NEXT
+    # 残血撤离上盾：颜色跟着身边的调律者，红活着时留子弹
+    wd.bullet_t, acts = {}, []
+    pale = {"id": 8, "ordealType": "FixerPale", "hp": 900, "passage": "group@1", "x": 0}
+    b = {"bullets": {"current": 11, "unlocked": ["RESIST_P", "RESIST_R"]}}
+    fx.cover(b, F(1, at="group@1"), [pale, dict(pale, id=7, ordealType="FixerRed", passage="group@9")], acts, 10.0)
+    fx.cover(dict(bullets=dict(b["bullets"], current=10)), F(2, at="group@1"), [pale, dict(pale, id=7, ordealType="FixerRed", passage="group@9")], acts, 10.0)
+    assert [(x[1]["type"], x[1]["target"]) for x in acts] == [("RESIST_P", 1)]
+    # 小红帽：场上有调律者时它的走廊是禁区
+    hood = {"id": 5, "kind": "creature", "metaId": kt.RED_HOOD, "risk": "WAW", "hp": 900, "passage": "group@74"}
+    assert kt.fire([hood, h]) == {"group@74"} and kt.fire([hood]) == set() and kt.alephs([hood]) == [hood]
+    # 站位：打黑最疼的分到两个部门，原来在那里的弱手先撤回
+    val, prepare_value = {11: 12.0, 12: 9.0, 13: 5.0, 14: 1.0}, prepare.black_value
+    prepare.black_value = lambda e: val[e["owner"]]
+    try:
+        p = {"agents": [{"id": i, "level": 5} for i in val], "sefiras": [{"sefira": "CHOKHMAH", "allocateMax": 1, "agents": [14]}, {"sefira": "BINAH", "allocateMax": 1, "agents": [12]}, {"sefira": "MALKUT", "allocateMax": 5, "agents": [11, 13]}]}
+        assert prepare.stations(p, [{"type": "WEAPON", "owner": i} for i in val]) == ([14], [(11, "CHOKHMAH")])
+    finally:
+        prepare.black_value = prepare_value
+
+
+def test_claw_hold():
+    """爪趴着打不死就停在 1000 血；够打死、或已经在 25% 以下就不停；回血、普通阶段不停；引导卡死要报出来。"""
+    wd = Wd()
+    wd.bullet_t, ph = {}, ["GROGGY"]
+
+    class C:
+        def call(self, cmd, path="", depth=0):
+            return 7 if path.endswith("[0].instanceId") else ph[0]
+    wd.c = C()
+    k = kt.Claw(wd)
+    k.rb.state = "over"
+    h = {"id": 7, "kind": "ordeal", "ordealType": "FixerClaw", "hp": 2255, "maxHp": 3000, "passage": "group@56", "defense": dict.fromkeys("RWBP", 0.4)}
+    ags = [dict(F(i, at="group@56"), state="SUPPRESS_CREATURE") for i in range(1, 4)]
+    s = {"playTime": 100, "bullets": {}}
+    k.ulting(h, 100)
+    k.ulting(dict(h, hp=1080), 107.2)
+    assert 160 < k.best < 166 and k.hold(dict(h, hp=1080), 107.2)
+    acts = []
+    k.step(dict(s, playTime=107.3), ags, [dict(h, hp=1070)], acts, set())
+    assert [a[0] for a in acts] == ["agent.move"] * 3 and k.holding
+    assert not k.hold(dict(h, hp=700), 107.2) and not k.hold(dict(h, hp=1080), 103.0)       # 已经过线；还能趴 7 秒够打死
+    ph[0] = "DEFAULT"
+    acts = []
+    k.step(dict(s, playTime=112), ags, [dict(h, hp=1000)], acts, set())
+    assert any(a[0] == "agent.suppress" for a in acts) and not k.holding
+    ph[0], notes = "CAPSULE_ALL", []
+    wd.ctx.note = notes.append
+    for t in (120, 140, 170, 175):
+        k.ulting(dict(h, hp=600), t)
+    assert k.stuck and len(notes) == 1
 
 
 if __name__ == "__main__":

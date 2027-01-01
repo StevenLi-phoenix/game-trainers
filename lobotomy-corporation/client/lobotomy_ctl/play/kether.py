@@ -3,7 +3,7 @@
 到第 46 天起核心 KETHER 自动开（state.coreSuppression == "KETHER"）。"L_n 满" = 第 n 级熔毁槽满那一刻，之后 state 显示 n+1。
 - 46（E0）：能源满 + 打死白色午夜「爪」（L8 满时出现）。
 - 47（E1）：能源满 + L6 满（考验在场也算）。开工时、L2、L4 满时工作按钮打乱；L3 满起全属性 −50；L4 满起工作不能取消、平时不回血，每次熔毁全员回满。
-- 48（E2）：整天不能暂停、不能调速（提法列特的锁）。L4 满出红雾（每段 1800 HP）。打死她直接过关，或者能源满 + L10 满（不是升到 L10：第 46 天起 QliphothOverloadLevel 被 KetherBossBase 改成“刚满的是第几级”）。L4 满之前两种伤害 ×5。
+- 48（E2）：按不能暂停来打（提法列特的锁，run10 实测调速仍然有效）。L4 满出红雾（每段 1800 HP）。打死她直接过关，或者能源满 + L10 满（不是升到 L10：第 46 天起 QliphothOverloadLevel 被 KetherBossBase 改成“刚满的是第几级”）。L4 满之前两种伤害 ×5。
 - 49（E3）：L4 满出比纳（每段 2400 HP），L8 满她停下、开始 1.5 倍速，L9 满 2.5 倍速。打死她直接过关，或者能源满 + L10 满。全天按一次暂停就死人。
   不打她：L4 槽留着，全员站进收容室一起开工，L4–L8 约 40 秒推完（push49）。
 - 50（E4）：能源满 -> 没有结算画面，直接进 EndingCredit（phase "credits"）。没有考验。
@@ -11,13 +11,14 @@
 """
 from __future__ import annotations
 
-import time
 from pathlib import Path
 
+from ..clock import show_mode, time
 from .. import knowledge as kb
 from .. import schedule
 from ..client import GameError
-from . import binah, chesed, dusk, malkut, midnight
+from ..trace import decision
+from . import binah, chesed, dusk, malkut, midnight, workvalue
 from .common import LOG_DIR
 from . import redmist as rm
 
@@ -59,9 +60,9 @@ def only_boss(s: dict, day) -> list[dict]:
 
 
 def no_step(s: dict, day) -> bool:
-    """第 48 天整天锁 1 倍速、不能暂停（TipherethBossBase.OnKetherStart 也 BlockSetting）：time.step 停不下来。
+    """讲解局和第 48 天不走回合式（TipherethBossBase.OnKetherStart 调了 BlockSetting，但 run10 实测没有锁在 1 档）。
     第 49 天按暂停就死人；速度由 GameManager.currentSpeedValue 管（1 -> L8 满 1.5 -> L9 满 2.5），按速度键没有用。"""
-    return stage(s, day) in ("E2", "E3") or ending(s, day)
+    return show_mode() or stage(s, day) in ("E2", "E3") or ending(s, day)
 
 
 def ending(s: dict, day) -> bool:
@@ -71,9 +72,8 @@ def ending(s: dict, day) -> bool:
 
 
 def hands_off(day) -> bool:
-    """这一天一律不发 time.pause / time.step / time.speed（Client.forbid）：第 49 天全天（ChokhmahBossBase.OnKetherStart 开工就挂上
-    暂停惩罚：第 n 次按抽 n 人，各 50% 死亡、恐慌）。"""
-    return int(day or 0) == 49
+    """两天都实时指挥。48 不主动加速（点灯时一秒就可能恐慌），49 有暂停惩罚。"""
+    return int(day or 0) in (48, 49)
 
 
 TIME_KEYS = frozenset({"time.pause", "time.step", "time.speed"})
@@ -120,9 +120,12 @@ def wipe_risk(s: dict, day, alive: int, n0: int) -> bool:
     return active(s) and int(day or 0) in WIPE_DAYS and n0 > 0 and alive <= max(2, WIPE_FRAC * n0)
 
 
+RED_HOOD = 100032          # 小红帽雇佣兵：枪打正面整条走廊，每人每秒约 17–30 红。第 10 周目第 46 天：13 人围黑时它出现在同一条走廊，8 秒死 8 人
+
+
 def alephs(hostiles: list[dict]) -> list[dict]:
     """跑出来的 ALEPH 异想体（黑调律者放的）：和它同走廊的调律者最后打；调律者打完、人回好了再一起打它。"""
-    return [h for h in hostiles if h.get("kind") == "creature" and str(h.get("risk")) == "ALEPH" and (h.get("hp") or 0) > 0 and "@creature" not in str(h.get("passage"))]
+    return [h for h in hostiles if h.get("kind") == "creature" and (str(h.get("risk")) == "ALEPH" or h.get("metaId") == RED_HOOD) and (h.get("hp") or 0) > 0 and "@creature" not in str(h.get("passage"))]
 
 
 ALEPH_TEAM, ALEPH_READY = 24, 0.85
@@ -179,13 +182,21 @@ def project(s: dict) -> list:
     return kb.lower_stats(ags, HOD_REDUCE)
 
 
-E_MIN, E_MIN_WEAK, E_DROP = 22.0, 18.0, 0.05
+E_MIN, E_MIN_WEAK, E_DROP = 15.0, 11.0, 0.05   # 每次工作占一格熔毁槽，优先高产的；达不到的只用来补足 MIN_BUSY 个
+E_FLOOR, MIN_BUSY = 5.0, 6                     # run 22：只卡门槛会让 49 人闲着，全放行则每级少挣三四成、调律者越攒越多
 
 
 def energy_min(waited: float, level: int = 1) -> float:
     """第 47 天过关 = 能源 1780 且 L6 槽满，考验在场也算过关（KetherUpperBossBase.IsCleared，
     SefiraBossManager.FixedUpdate 每帧判）。一档只有 15 个工，只派期望能源（成功率 × 箱数）高的；waited 秒没派出去就放低门槛。"""
     return (E_MIN if level <= 3 else E_MIN_WEAK) - E_DROP * waited
+
+
+def prefer(jobs: list, value, hi: float, inflight: int) -> list:
+    """期望能源（value(job)）不低于 hi 的全派；加上手上的活不足 MIN_BUSY 个时，按高到低补足。"""
+    ranked = sorted(jobs, key=value, reverse=True)
+    good = sum(1 for j in ranked if value(j) >= hi)
+    return ranked[:max(good, MIN_BUSY - inflight)]
 
 
 FARM47 = frozenset({100058, 100005})        # 碧蓝新星、一无所有：33 箱，一次约 26；平时 no_work（不值），第 47 天 −50 之前由够格的人（min_level）做
@@ -202,10 +213,11 @@ def extra_jobs(s: dict) -> frozenset:
 
 
 def evading(s: dict) -> bool:
-    """第 47 天 −50 之后来的调律者不打（第 1、2 次都是打黑白死了十几个）：人待在收容室里做工作，能源够就过关。"""
+    """第 47 天 −50 之后来的调律者和爪都不打（打黑白死过十几个；打爪时停派工，run 22 差 63 能源输掉）：人待在收容室里做工作，能源够就过关。"""
     if push_day(s):
         return evade_push(s)
-    return weak(s) and bool(fixers(s.get("hostiles") or []))
+    hs = s.get("hostiles") or []
+    return weak(s) and bool(fixers(hs) or claw(hs))
 
 
 def evade_room(s: dict) -> int:
@@ -213,6 +225,11 @@ def evade_room(s: dict) -> int:
     left = max(0, (s.get("meltdownMax") or 15) - (s.get("meltdownGauge") or 0) - walking(s))
     if push_day(s):
         return left if (s.get("meltdownLevel") or 0) <= 7 else 99
+    # 第 47 天必须满 L6。真恐慌时不等在做的工作全部结算，抢最后一格
+    # RecoverAll（自杀准备结束后最短 30 秒）。L7 起未必需要再满，仍防额外考验。
+    if (left == 1 and s.get("meltdownLevel") == 6 and no_recover(s)
+            and any(a.get("panic") and not a.get("dead") for a in s.get("agents") or [])):
+        return left
     if (s.get("meltdownLevel") or 0) >= 6 and any("WORK" in str(x.get("state")).upper() for x in s.get("creatures") or []):
         return max(0, left - 1)
     return left
@@ -309,11 +326,20 @@ def burst_leave(s: dict, meta, done: int) -> bool:
 def burst_again(s: dict, x: dict, done: int) -> bool:
     """第 49 天齐射后原地再开：这只现在能不能由站在里面的人再做（done = 齐射起已经开过几次）。"""
     meta = x.get("metaId")
-    if not push49(s) or done == 0:
+    if not push49(s):
         return True
-    if meta in HOLD49 and (meta == 100019 or (x.get("qliphoth") or 0) < 2):
+    # 计数器只剩 1 的第一次齐射也不做（run 22 第 49 天：第一轮做了剩 1 点的沉默乐团，归零出逃，第 4 乐章两次清空能源）
+    if meta in HOLD49 and ((x.get("qliphoth") or 0) < 2 or meta == 100019 and done > 0):
         return any(m.get("creature") == x.get("id") and (m.get("secondsLeft") or 0) <= HOLD_LEFT for m in s.get("meltdowns") or [])
-    return meta not in ONCE49
+    return done == 0 or meta not in ONCE49
+
+
+def guard49(s: dict, acts: list) -> list:
+    """第 49 天：计数器只剩 1 的 HOLD49（沉默乐团、CENSORED）除非熔毁快超时，谁都不许派（首轮齐射、再开、熔毁处理都过这里）。"""
+    if not push49(s):
+        return acts
+    held = {x["id"] for x in s.get("creatures") or [] if x.get("metaId") in HOLD49 and (x.get("qliphoth") or 0) < 2 and not burst_again(s, x, 0)}
+    return [a for a in acts if not (a[0] == "agent.work" and a[1].get("creature") in held)]
 
 
 def mist(s: dict) -> dict | None:
@@ -448,7 +474,30 @@ FIREBIRD = 100061
 
 def fire(hostiles) -> set:
     """炎雀在的走廊：里面的人每秒红 5，被打过之后还冲撞白 90–110，恐慌就死。45–90 秒后自己回去。第 46 天第 4 次在打黑的走廊和回血的房间里烧死、撞死约 15 人。"""
-    return {h.get("passage") for h in hostiles if h.get("metaId") == FIREBIRD and h.get("passage") and "@creature" not in str(h.get("passage"))}
+    # 小红帽：场上还有调律者时同样当禁区；调律者清完再全队一起打它（alephs）
+    deadly = {FIREBIRD, RED_HOOD} if fixers(hostiles) or claw(hostiles) else {FIREBIRD}
+    return {h.get("passage") for h in hostiles if h.get("metaId") in deadly and h.get("passage") and "@creature" not in str(h.get("passage"))}
+
+
+def corridor(cell) -> str | None:
+    """收容室（X@creature）门外的走廊（group@N）。"""
+    from .. import realtime
+    g = realtime.map_graph()
+    return g[3].get(str(cell).split("@")[0]) if g else None
+
+
+def cell_corridors(creatures, cell_of: dict) -> tuple[set, set]:
+    """(有收容室的走廊, 其中现在归零会放出异想体的走廊)。工具、没有计数器的、不出逃的、已经在外面的不算会放出来的。"""
+    every, loose = set(), set()
+    for x in creatures or []:
+        c = corridor(cell_of.get(x.get("id")))
+        if not c:
+            continue
+        every.add(c)
+        if (kb.codex().get(x.get("metaId")) or {}).get("escapable") and (x.get("qliphothMax") or 0) > 0 and (x.get("qliphoth") or 0) > 0 \
+                and not x.get("escaped") and not x.get("isKit"):
+            loose.add(c)
+    return every, loose
 
 
 HEAL_MARGIN = 3
@@ -469,7 +518,7 @@ class Rabbits:
 
     def _file(self):
         f = getattr(self.wd, "_rooms_file", None)
-        return Path(f()).with_name(f"kether-rabbits-run{schedule.ACTIVE_RUN}.txt") if f else None
+        return Path(f()).with_name(f"kether-rabbits-run{schedule.run_label()}.txt") if f else None
 
     def _key(self) -> str:
         return f"{self.wd.ctx.day}-{getattr(self.wd.ctx, 'attempt', 1)}"
@@ -609,12 +658,20 @@ class Fixers:
     LASER = 100.0
     GO_DPS = 40.0
     RESEND_S = 6.0
+    # 黑的归零（FixerBlack.cs）：计时只在它待在有收容室的走廊里时走，首次 29–31 秒、之后 50–60 秒，放技能的动作约 8 秒、做完才归零
+    # （实测首次 39、40 秒）。它在哪条走廊由随机游走决定，15 格内有人（含文职）就停下来打。赶得及打死就马上打、不等人到齐；赶不及就不进
+    ZERO_FIRST, ZERO_NEXT = 36.0, 58.0
 
     def __init__(self, wd, rabbits: Rabbits | None = None):
         self.wd, self.out, self.sent, self.focus, self.met = wd, set(), {}, {}, {}
+        self.zero: dict = {}        # {黑的 id: [在有收容室的走廊里累计秒数, 到多少秒归零, 上一轮时间]}
+        self.rush: set = set()      # 要抢在归零前打死的黑：不等人到齐
+        self.eta: dict = {}         # {目标: 估计几秒后打死}（pick）
+        self.held: set = set()
         self.pray: dict = {}        # {白的 id: (祈祷过几次, 开始时间)}
         self.rb = rabbits or Rabbits(wd)
         self.sp: dict = {}          # 上一轮各人的精神
+        self.wave_sp: dict = {}     # 讲解局按最近一游戏秒判断，不能把扫过四人的过程拆成四次漏报
         self.start: dict = {}       # {目标: (开始派人的时间, 最远的人要走几秒)}
         self.wave_t = -99.0
         self.eng: dict = {}         # {红的 id: [同走廊有人的累计秒数, 下一发激光最早的累计秒数]}
@@ -636,6 +693,18 @@ class Fixers:
 
     def bullets_keep(self, hostiles) -> int:
         return self.RED_KEEP if any(h["ordealType"] == "FixerRed" for h in fixers(hostiles)) else 0
+
+    def laser_bullet(self, s: dict, a: dict, h: dict, now: float) -> str:
+        """BarrierBuf.UseBarrier：单击 ≥50 时新盾也不减伤。能用一发治疗跨过致死线就换弹。"""
+        i, hp = a["id"], float(a.get("hp") or 0)
+        armor = a.get("combat") or {}
+        damage = self.LASER * float((armor.get("defense") or {}).get("R", 1)) * workvalue.ego_mult(
+            int(h.get("attackLevel") or 4), int(armor.get("defenseLevel") or 1))
+        if (s.get("day") in (46, 47) and not no_recover(s) and "RECOVER_HP" in (s["bullets"].get("unlocked") or [])
+                and damage >= self.SHIELD and hp <= damage < min(hp + 25, float(a.get("maxHp") or hp))
+                and now - self.wd.bullet_t.get(("h", i), -99) > 12):
+            return "RECOVER_HP"
+        return "RESIST_R"
 
     def laser(self, s, ags: dict, fx: list[dict], acts, now: float) -> None:
         """红的激光快到了：同一高度扛不住的人上红盾；上了盾也扛不住、或子弹不够的撤出去。"""
@@ -663,13 +732,37 @@ class Fixers:
                 if float(a.get("hp") or 0) > need or now - self.wd.bullet_t.get(("r", a["id"]), -99) < 14:
                     continue
                 if n > 0 and float(a.get("hp") or 0) > need - self.SHIELD:
-                    acts.append(("bullet.fire", {"type": "RESIST_R", "target": a["id"], "kind": "agent"}))
+                    bullet = self.laser_bullet(s, a, h, now)
+                    acts.append(("bullet.fire", {"type": bullet, "target": a["id"], "kind": "agent"}))
+                    decision(self.wd, acts[-1], "fixer.laser", need=need, hp=a.get("hp"))
+                    if bullet == "RECOVER_HP":
+                        self.wd.bullet_t[("h", a["id"])] = now
                     self.wd.bullet_t[("r", a["id"])] = now
                     n -= 1
                 else:
                     self.focus.pop(a["id"], None)
                     self.sent.pop(a["id"], None)
                     self.out.add(a["id"])
+
+    OUT_KEEP = 10                       # 红还活着时给撤离的人上盾要留下的子弹（红的激光、死时扫射用）
+
+    def cover(self, s, a: dict, fx: list[dict], acts, now: float) -> None:
+        """残血撤离时上一发对应颜色的抗性盾：苍、黑会跟着人追打（第 10 周目第 46 天练习，黄昏死的 7 人里 5 人是退到一半被苍打死的）。"""
+        b = s.get("bullets") or {}
+        near = [h for h in fx if h.get("passage") and h.get("passage") == a.get("passage")]
+        n = int(b.get("current") or 0) - (self.OUT_KEEP if any(h["ordealType"] == "FixerRed" for h in fx) else 0)
+        if not near or n < 1 or now - self.wd.bullet_t.get(("o", a["id"]), -99) < 14:
+            return
+        h = min(near, key=lambda h: abs(float(h.get("x") or 0) - float(a.get("x") or 0)))
+        t = FIXER_TYPE[h["ordealType"]]
+        if f"RESIST_{t}" in (b.get("unlocked") or []):
+            # 红的激光一下 50 多，新盾挡不住：补血能扛过去就补血（第 14 周目第 46 天 2 人带着约 55 血撤退，9 秒后被激光打死）
+            bullet = self.laser_bullet(s, a, h, now) if t == "R" else f"RESIST_{t}"
+            if bullet == "RECOVER_HP":
+                self.wd.bullet_t[("h", a["id"])] = now
+            acts.append(("bullet.fire", {"type": bullet, "target": a["id"], "kind": "agent"}))
+            decision(self.wd, acts[-1], "fixer.cover", enemy=h.get("id"))
+            self.wd.bullet_t[("o", a["id"])] = now
 
     @staticmethod
     def health(a: dict) -> float:
@@ -686,29 +779,98 @@ class Fixers:
 
     def late(self, h: dict, team: list[dict], now: float, cap: float | None = None) -> list[int]:
         """一起到：第一次派人去打 h 时按走路时间排好，近的晚动身。返回现在还不该动身的人。"""
+        if h["id"] in getattr(self, "rush", ()):        # 爪也借用这个方法
+            return []
         w = {a["id"]: rm.walk_s(a, h.get("passage"), self.wd.sef_of) or 0.0 for a in team if a["id"] not in self.sent}
         if h["id"] not in self.start:
             self.start[h["id"]] = (now, min(cap or self.SYNC_MAX, sorted(w.values())[int(0.8 * (len(w) - 1))] if w else 0.0))
         t0, span = self.start[h["id"]]
         return [i for i, t in w.items() if now < t0 + span - t - 1]
 
+    def contact_shields(self, s, agents, acts, now: float) -> None:
+        """推槽时小红帽扫走廊、苍传送进收容室。刚接触就上盾，留弹给其他威胁。"""
+        b = s.get("bullets") or {}
+        n = int(b.get("current") or 0) - sum(c == "bullet.fire" for c, _ in acts)
+        for h in s.get("hostiles") or []:
+            if not h.get("passage") or (h.get("hp") or 0) <= 0:
+                continue
+            if h.get("ordealType") == "FixerPale":
+                if push49(s):  # 没有五倍伤害，留给连续掉血的员工
+                    continue
+                # 苍传送同室不保证命中，白云连击却会同时扫到多人。白伤放大时给急救留弹。
+                if "W" in (s.get("lit") or ()) and any(f["ordealType"] == "FixerWhite" for f in fixers(s["hostiles"])):
+                    continue
+                color = "P"
+            elif h.get("metaId") == RED_HOOD:
+                color = "R"
+            else:
+                continue
+            if "RESIST_" + color not in (b.get("unlocked") or []):
+                continue
+            near = [a for a in agents if rm.alive(a) and a.get("passage") == h["passage"]]
+            for a in sorted(near, key=lambda a: a["hp"]):
+                if n <= 0 or (color == "R" and n <= 4):
+                    break
+                key = (color.lower(), a["id"])
+                if now - self.wd.bullet_t.get(key, -99) < 15:
+                    continue
+                acts.append(("bullet.fire", {"type": "RESIST_" + color, "target": a["id"], "kind": "agent"}))
+                self.wd.bullet_t[key] = now
+                n -= 1
+
     def wave(self, s, ags: dict, fx: list[dict], acts, now: float) -> bool:
-        """白云一圈正在扫（一轮里 ≥4 个不在白那条走廊的人掉精神）：给精神低的人上白盾。"""
+        """白灯亮时按调律者白伤事件救人，否则沿用走廊外至少四人掉精神的判断。"""
         whites = {h.get("passage") for h in fx if h.get("ordealType") == "FixerWhite"}
-        drop = [i for i, a in ags.items() if a.get("passage") not in whites and self.sp.get(i, 0) - float(a.get("sp") or 0) >= 3]
+        before = self.sp
         self.sp = {i: float(a.get("sp") or 0) for i, a in ags.items()}
-        if not whites or len(drop) < 4:
+        if show_mode():
+            self.wave_sp = {t: row for t, row in self.wave_sp.items() if whites and 0 <= now - t <= 1.001}
+            self.wave_sp[now] = self.sp
+            before = {i: max(row.get(i, 0) for row in self.wave_sp.values()) for i in self.sp}
+        drop = [i for i, a in ags.items() if a.get("passage") not in whites and before.get(i, 0) - self.sp[i] >= 3]
+        amplified = push_day(s) and "W" in (s.get("lit") or ())
+        if amplified and s.get("events"):
+            # 同时开工也会有多人掉精神。能看见来源时只救被调律者打中的人。
+            hit = {e.get("agent") for e in s["events"] if e.get("type") == "dmg"
+                   and e.get("src") == "FixerOrdeal" and e.get("dtype") == "W" and (e.get("sp") or 0) > 0}
+            drop = [i for i in ags if i in hit]
+        elif len(drop) < 4:
+            return False
+        if not whites or not drop:
             return False
         if now - self.wave_t > 12:
             self.wave_t = now
-            self.wd.ctx.say(f"  白云扫全设施 t={now:.0f}：{len(drop)} 人在掉精神，最低 {min(self.sp.values()):.0f}")
+            if amplified:
+                self.wd.ctx.say(f"  白灯急救 t={now:.0f}：{len(drop)} 人掉精神，最低 {min(self.sp[i] for i in drop):.0f}")
+            else:
+                self.wd.ctx.say(f"  白云扫全设施 t={now:.0f}：{len(drop)} 人在掉精神，最低 {min(self.sp.values()):.0f}")
         b = s.get("bullets") or {}
         n = int(b.get("current") or 0)
+        if amplified:
+            # 白伤 ×5：按本轮实际掉精神的人排，别让低上限但没挨打的人抢盾。
+            # 盾可能几击就破，仍在掉精神才提前补盾；已经恐慌时精神弹无效。
+            n -= sum(c == "bullet.fire" for c, _ in acts)
+            for i in sorted(drop, key=self.sp.get):
+                if n <= 0:
+                    break
+                if not rm.alive(ags[i]) or self.sp[i] <= 0:
+                    continue
+                for kind, key in (("RESIST_W", "w"), ("RECOVER_MENTAL", "m")):
+                    if kind not in (b.get("unlocked") or []) or n <= 0:
+                        continue
+                    if key == "m" and ags[i]["maxSp"] - self.sp[i] < 25:
+                        continue
+                    if now - self.wd.bullet_t.get((key, i), -99) >= 2:
+                        acts.append(("bullet.fire", {"type": kind, "target": i, "kind": "agent"}))
+                        self.wd.bullet_t[key, i] = now
+                        n -= 1
+            return True
         for a in sorted(ags.values(), key=lambda a: float(a.get("sp") or 0)):
             if n < 1 or "RESIST_W" not in (b.get("unlocked") or []) or a["sp"] >= self.SHIELD_SP * (a.get("maxSp") or 1):
                 break
             if now - self.wd.bullet_t.get(("w", a["id"]), -99) > 15:
                 acts.append(("bullet.fire", {"type": "RESIST_W", "target": a["id"], "kind": "agent"}))
+                decision(self.wd, acts[-1], "fixer.wave", sp=a["sp"], limit=self.SHIELD_SP, falling=len(drop))
                 self.wd.bullet_t[("w", a["id"])] = now
                 n -= 1
         return True
@@ -745,7 +907,39 @@ class Fixers:
             return team(999.0)
         cuts = sorted({round(walk[a["id"]], 1) + 0.1 for a in ok})
         best = min(((t + float(h["hp"]) / max(0.1, self.HIT * sum(pw[i] for i in team(t))), t) for t in cuts), default=None)
+        self.eta[h["id"]] = best[0] if best else 999.0
         return team(best[1]) if best else []
+
+    def black_clock(self, s, fx: list[dict], pool: list[dict], ags: dict, now: float) -> set:
+        """黑在会放出异想体的走廊里：算归零前打不打得死。返回这一轮不碰的黑的走廊（赶不及：人撤出，等它走开或归零以后再打）。"""
+        every, loose = cell_corridors(s.get("creatures"), getattr(self.wd, "cell_of", None) or {})
+        self.rush, hold = set(), set()
+        for h in fx:
+            if h["ordealType"] != "FixerBlack":
+                continue
+            z = self.zero.setdefault(h["id"], [0.0, self.ZERO_FIRST, now])
+            p, dt = h.get("passage"), max(0.0, min(5.0, now - z[2]))
+            z[2] = now
+            if p in every:
+                z[0] += dt
+            if z[0] > z[1] + 4:             # 已经归零过一次
+                z[0], z[1] = 0.0, self.ZERO_NEXT
+            if p not in loose:
+                self.held.discard(h["id"])
+                continue
+            left = z[1] - z[0]
+            there = sum(swing(a, h) for a in ags.values() if a.get("passage") == p and self.focus.get(a["id"]) == h["id"]) * self.HIT
+            self.pick(h, pool, self.TEAMS[0])
+            need = min(self.eta.get(h["id"], 999.0), float(h["hp"]) / there if there > 0 else 999.0)
+            if need <= left + (4 if there else 0):
+                self.rush.add(h["id"])
+                self.held.discard(h["id"])
+                continue
+            hold.add(p)
+            if h["id"] not in self.held:
+                self.held.add(h["id"])
+                self.wd.ctx.say(f"  黑 t={now:.0f} 在会放出异想体的走廊 {p}，约 {left:.0f} 秒后归零，打死它要 {need:.0f} 秒：赶不及，先不进")
+        return hold
 
     # 第 47 天（HP、精神减半，L4 槽满后不回血，每次槽满全员回满）：第 9 周目第 1 次分两队打黑和白，零散到的三五个人站在黑面前，
     # 它的范围技（4 格内黑 20–25 + 5×4–5 + 5–7）一下掉一半，两下就死。改成全员打一个、黑先；扛不住下一下的先上同色盾，没盾就走；
@@ -780,6 +974,7 @@ class Fixers:
                 continue
             if n > 0 and "RESIST_" + t in types and m > -self.SHIELD * 0.6:
                 acts.append(("bullet.fire", {"type": "RESIST_" + t, "target": i, "kind": "agent"}))
+                decision(self.wd, acts[-1], "fixer.weak_guard", margin=m)
                 self.wd.bullet_t[key] = now
                 n -= 1
                 continue
@@ -930,6 +1125,7 @@ class Fixers:
                 self.out.add(i)
                 self.sent.pop(i, None)
                 self.focus.pop(i)
+                self.cover(s, a, fx, acts, now)
                 wd._go(acts, taken, a, self.rest_room(a, fx, hpass), "FIXER-OUT")
                 taken.add(i)
         if soft:
@@ -947,6 +1143,19 @@ class Fixers:
         pool = [] if self.regroup else [a for i, a in ags.items() if i not in self.out and not dusk.busy_state(a) and "CANNOT" not in str(a.get("state")).upper()
                 and (i not in taken or i in self.focus) and (a.get("level") or 1) >= lv0 and (i in self.focus or (self.health(a) >= self.BACK - 0.15 if not blk else bool(fx) and self.margin(a, fx[0]) > 0))]
         self.wave(s, ags, fx, acts, now)
+        hold = self.black_clock(s, fx, pool, ags, now) if not soft and fx else set()
+        if hold:                        # 有人（15 格内）它就停下来读条：都出来
+            hpass |= hold
+            bad = {h["id"] for h in fx if h.get("passage") in hold}
+            for i, a in ags.items():
+                if (a.get("passage") in hold or self.focus.get(i) in bad) and "@creature" not in str(a.get("passage")) and not dusk.busy_state(a):
+                    self.focus.pop(i, None)
+                    self.sent.pop(i, None)
+                    if a.get("passage") in hold or "SUPPRESS" in str(a.get("state")):
+                        wd._go(acts, taken, a, self.rest_room(a, fx, hpass), "BLACK-HOLD")
+                        taken.add(i)
+            fx = [h for h in fx if h["id"] not in bad]
+            pool = [a for a in pool if a["id"] not in taken]
         used: set = set()
         dusk4 = len(fx) >= 3
         white = next((h for h in fx if h["ordealType"] == "FixerWhite"), None)
@@ -1049,6 +1258,14 @@ class Claw:
     SYNC_MAX = 45.0
     ULT_PHASES = ("CAPSULE_ALL", "SKILL_ALL")
     STUN_S = 8.0                # 趴 10–12 秒：过了这么久还打不死就先进收容室，它一站起来（HP ≤25%）就放大招
+    STUN_LEFT = 3.5             # 趴满 STUN_S 后还能打几秒：至少再趴 2 秒，站起来到开始引导还有 1–1.5 秒能打伤它
+    # 不让它放大招（FixerClaw.OnFixedUpdate_Default：站着、HP ≤25% 才放）。趴着这一轮打不死，就在 HOLD_AT 停手（停手令生效前还会掉约 250）等它站起来：再挨 120 它去回血
+    # （CAPSULE_GREEN），这时再挨 200 又趴下，从约 700 一口气打死。大招连放时它的动画会卡死在引导里、永远无敌（第 10 周目第 46 天练习第 2 轮
+    # 第 4 次，只能重打），所以少放一次是一次。橙色、位移这些阶段挨打只掉血不会趴，同样停手
+    HOLD_AT, DOWN_S = 1150.0, 10.0
+    HOLD_PHASES = ("GROGGY", "CAPSULE_ORANGE", "SKILL_ORANGE", "DELAY_ORANGE", "SKILL_BLUE", "DELAY_BLUE")
+    STUCK_S = 45.0              # 引导 6–9 秒 + 动作约 3 秒；这么久还在引导就是卡死了
+    HIDE_MAX = 40.0             # 先躲起来以后最多等这么久（引导 + 大招约 27 秒）；它一直不放就出来打
     LIST = "OrdealManager.instance.ordealCreatureList"
 
     def __init__(self, wd, rabbits: "Rabbits | None" = None):
@@ -1057,20 +1274,27 @@ class Claw:
         self.rate = 50.0            # 估计的实际输出
         self.hp, self.ult = None, None      # 上一轮 HP、这次大招开始的时间
         self.idx, self.ph, self.ph_t = None, None, 0.0
+        self.ph_hp = 0.0            # 进入现在这个阶段时的 HP：趴下时的实测输出
+        self.holding = False
+        self.best = 0.0             # 趴着时测到过的最高实际输出
+        self.stuck = False
+        self.cast = False           # 这次躲避期间大招已经开始放了
         self.start: dict = {}
 
     def phase(self, h: dict, now: float) -> str | None:
         """它现在的阶段（FixerClaw._phase，只读）：屏幕上看得见的动作（胶囊颜色、趴下）。读不到返回 None。"""
-        c, p = getattr(self.wd, "c", None), None
-        try:
-            if self.idx is None:
-                self.idx = next(i for i in range(60) if c.call("reflect.get", path=f"{self.LIST}[{i}].instanceId", depth=0) == h["id"])
-            p = str(c.call("reflect.get", path=f"{self.LIST}[{self.idx}].script._phase", depth=0))
-        except (GameError, StopIteration, AttributeError):
-            pass
+        p = h.get("clawPhase") if show_mode() else None
+        if p is None:
+            c = getattr(self.wd, "c", None)
+            try:
+                if self.idx is None:
+                    self.idx = next(i for i in range(60) if c.call("reflect.get", path=f"{self.LIST}[{i}].instanceId", depth=0) == h["id"])
+                p = str(c.call("reflect.get", path=f"{self.LIST}[{self.idx}].script._phase", depth=0))
+            except (GameError, StopIteration, AttributeError):
+                pass
         if p != self.ph:
             self.wd.ctx.log(f"CLAW {self.ph} -> {p} t={now:.1f} hp={h.get('hp')} @{h.get('passage')}")
-            self.ph, self.ph_t = p, now
+            self.ph, self.ph_t, self.ph_hp = p, now, float(h.get("hp") or 0)
         return p
 
     def ulting(self, h: dict, now: float) -> bool:
@@ -1078,13 +1302,25 @@ class Claw:
         self.hp = hp
         p = self.phase(h, now)
         if p is not None:
+            # 一旦决定躲就躲到大招放完（self.cast 之后离开 ULT_PHASES）：第 10 周目第 46 天第 2 次，它从趴下站起来的那 1 秒不算大招，
+            # 人被叫回去打，1 秒后真的开始引导。打不打得死按这次趴下的实测输出算（那次实测 164/秒，面板估计 107/秒，差点打死却撤了）
             low = hp <= self.ULT_AT * mx
-            hot = p in self.ULT_PHASES or low and p == "GROGGY" and now - self.ph_t > self.STUN_S and hp > 5 * self.rate
+            casting = p in self.ULT_PHASES
+            down = now - self.ph_t
+            real = (self.ph_hp - hp) / down if p == "GROGGY" and down >= 3 else 0.0
+            early = low and p == "GROGGY" and down > self.STUN_S and hp > self.STUN_LEFT * max(self.rate, real)
+            self.best = max(self.best, real)
+            if casting and p == "CAPSULE_ALL" and down > self.STUCK_S and not self.stuck:
+                self.stuck = True
+                self.wd.ctx.note(f"爪的大招已引导 {down:.0f} 秒，仍处于无敌阶段")
+            heal = self.cast and p == "SKILL_GREEN"       # 大招刚放完在回血：人是一个一个回来的，打不趴它，只会让血再跨一次 25%、马上又放
+            hot = casting or early or heal or self.ult is not None and not self.cast and p != "GROGGY" and now - self.ult < self.HIDE_MAX
+            self.cast = (casting or self.cast) and hot
             if hot and self.ult is None:
                 self.ult = now
                 self.wd.ctx.say(f"  爪大招 t={now:.0f} HP {hp:.0f} {p}：全员进收容室")
             elif not hot and self.ult is not None:
-                self.ult = None
+                self.ult, self.cast = None, False
                 self.sent.clear()
             return hot
         if self.ult is None and hp <= self.ULT_AT * mx and (old is None or old > self.ULT_AT * mx):
@@ -1094,6 +1330,14 @@ class Claw:
             self.ult = None
             self.sent.clear()
         return self.ult is not None
+
+    def hold(self, h: dict, now: float) -> bool:
+        """这一刻要不要停手（HOLD_AT 的说明）。"""
+        hp, rate, p = float(h["hp"]), max(self.rate, self.best), self.ph
+        if p not in self.HOLD_PHASES or hp > self.HOLD_AT + 0.6 * rate or hp <= self.ULT_AT * float(h.get("maxHp") or 3000):
+            return False
+        left = max(0.0, self.DOWN_S - (now - self.ph_t)) + 1.0 if p == "GROGGY" else 0.0
+        return hp > rate * left
 
     def hide(self, s, ags: dict, h: dict, acts, taken, now: float) -> None:
         b = s.get("bullets") or {}
@@ -1107,6 +1351,7 @@ class Claw:
             taken.add(i)
             if n > 0 and now - self.ult >= self.ULT_WARN and now - self.wd.bullet_t.get(("p", i), -99) > 14:
                 acts.append(("bullet.fire", {"type": "RESIST_P", "target": i, "kind": "agent"}))
+                decision(self.wd, acts[-1], "claw.hide")
                 self.wd.bullet_t[("p", i)] = now
                 n -= 1
 
@@ -1135,6 +1380,21 @@ class Claw:
         if self.ulting(h, now):
             self.hide(s, ags, h, acts, taken, now)
             return
+        if self.ph is not None and self.hold(h, now):
+            if not self.holding:
+                self.holding = True
+                self.wd.ctx.say(f"  爪 t={now:.0f} HP {h['hp']:.0f} {self.ph}：这一轮打不死，停手等它站起来（不让它带着 ≤25% 的血站着）")
+            for i, a in ags.items():
+                if i in taken or a.get("passage") != h.get("passage") and "SUPPRESS" not in str(a.get("state")):
+                    continue
+                if "SUPPRESS" in str(a.get("state")) and a.get("passage"):
+                    acts.append(("agent.move", {"agent": i, "passage": a["passage"]}))
+                    decision(self.wd, acts[-1], "claw.hold", phase=self.ph, hp=h.get("hp"))
+                self.sent.pop(i, None)
+                self.wd.go_t.pop(i, None)
+                taken.add(i)
+            return
+        self.holding = False
         for i, a in ags.items():
             if i in self.out and a.get("hp", 0) >= self.RETURN * (a.get("maxHp") or 1) and a.get("sp", 0) >= self.RETURN * (a.get("maxSp") or 1):
                 self.out.discard(i)
@@ -1157,6 +1417,7 @@ class Claw:
         new = [i for i in go if i not in wait and now - self.sent.get(i, -99) > 6]
         if new:
             acts.append(("agent.suppress", {"agents": new, "target": h["id"], "kind": "ordeal"}))
+            decision(self.wd, acts[-1], "claw.attack", eligible=len(go), waiting=len(wait))
             for i in new:
                 self.sent[i] = now
                 self.wd.t_wall[i] = time.time()
@@ -1206,7 +1467,7 @@ def credits(ctx, timeout: float = 300.0) -> str:
     if ph.startswith("credits"):      # 跳过之前留证据
         for i in range(CREDIT_SHOTS):
             time.sleep(5)
-            ctx.try_call("screenshot", path=str(Path(LOG_DIR).resolve() / f"credits-{i + 1}.png"))
+            ctx.try_call("screenshot", path=str(Path(LOG_DIR).resolve() / f"run{schedule.run_label()}-credits-{i + 1}.png"))
         time.sleep(1)
         ph = str(ctx.phase())
     while time.time() < end and ph != "title":

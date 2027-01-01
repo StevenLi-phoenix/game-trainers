@@ -7,6 +7,7 @@ import time
 
 from .. import schedule
 from ..client import Client, GameError
+from ..clock import show_mode
 from . import handoff, kether, prepare, story
 from .common import Ctx, load_overrides
 from .workday import Workday
@@ -34,7 +35,7 @@ def attempt_no(restarts_today: int) -> int:
 def fails_path(day) -> str:
     import os
     from .common import LOG_DIR
-    return os.path.join(LOG_DIR, f"run{schedule.ACTIVE_RUN}-day{day}-fails.json")
+    return os.path.join(LOG_DIR, f"run{schedule.run_label()}-day{day}-fails.json")
 
 
 def load_fails(path: str, restarts_today: int) -> list[str]:
@@ -65,12 +66,12 @@ def hold_restarts(reasons: list[str], mission) -> bool:
 
 
 def run_workday(ctx: Ctx, make) -> dict:
-    """第 49 天游戏停不下来：指挥的代码出错就记下来、重新接手（最多 8 次），不能让工作日没人管。"""
+    """第 48、49 天游戏停不下来：指挥的代码出错就记下来、重新接手（最多 8 次），不能让工作日没人管。"""
     for n in range(8):
         try:
             return make().run()
         except Exception as e:  # noqa: BLE001
-            if not kether.hands_off(ctx.day) or not str(ctx.phase()).startswith("manage"):
+            if not (kether.hands_off(ctx.day) or show_mode()) or not str(ctx.phase()).startswith("manage"):
                 raise
             import traceback
             ctx.note(f"指挥代码出错，重新接手（{n + 1}）：{e!r}")
@@ -82,7 +83,7 @@ def leave_workday(ctx: Ctx) -> None:
     """离开停不下来的工作日：有额度重开到部署阶段，没有就回标题（存档还在今天早上）。"""
     if not str(ctx.phase()).startswith("manage"):
         return
-    if _restarts(ctx) < RESTART_BUDGET and ctx.try_call("day.restart") is not None:
+    if not show_mode() and _restarts(ctx) < RESTART_BUDGET and ctx.try_call("day.restart") is not None:
         ctx.wait_phase(lambda p: p.startswith("prepare"), what="prepare after restart")
         ctx.note("已 day.restart，停在部署阶段")
     else:
@@ -126,7 +127,7 @@ def run_day(ctx: Ctx, a) -> int:
                   energy=work.get("energy"), energyNeed=work.get("energyNeed"), meltdownLevel=work.get("meltdownLevel"))
         if work["status"] == "ended":
             break
-        if kether.hands_off(day) and (a.one_try or work["status"] == "stuck"):     # 不能暂停：留在工作日里没人指挥会死光（坏结局），马上离开
+        if show_mode() or kether.hands_off(day) and (a.one_try or work["status"] == "stuck"):     # 不能暂停：留在工作日里没人指挥会死光（坏结局），马上离开
             ctx.note(f"第 {attempts} 次停下：{work['reason']}")
             leave_workday(ctx)
             _write_handoff(ctx, day, work, attempts, None, None)
@@ -180,6 +181,9 @@ def run_day(ctx: Ctx, a) -> int:
         if work is not None and gone > len(work.get("deaths") or []):     # 以游戏的结算为准（第 22 天漏记 1 人）
             work["deaths"] = list(work.get("deaths") or []) + [f"结算少了 {gone} 人，工作日只记到 {len(work.get('deaths') or [])} 人"]
             ctx.note(work["deaths"][-1])
+        if a.stop_at_result:
+            ctx.say("[停止] --stop-at-result：停在结算窗口")
+            return 0
         if kether.stop_at_result(day):
             ctx.say(f"[停止] 计划到第 {day} 天为止，停在结算窗口（再往下走第 49 天早上就是坏结局）")
             ctx.say(f"[交接] 已追加 {_write_handoff(ctx, day, work, max(attempts, 1), result, None)}")
@@ -237,6 +241,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--override", help="覆盖文件（JSON：prepare / work 段，见 play/prepare.py、play/workday.py 文档）")
     ap.add_argument("--work-override", help="只覆盖派工规则的 JSON 文件（等同 --override 的 work 段）")
     ap.add_argument("--step", type=float, default=1.0, help="有敌对单位时每步推进的游戏秒数")
+    ap.add_argument("--stop-at-result", action="store_true", help="打完当天停在结算窗口，不进下一天（练习同一天用，tools/practice_day.py）")
     ap.add_argument("--one-try", action="store_true", help="失败后不自动重开：暂停、返回 2，先复盘改打法再 day.restart")
     ap.add_argument("--max-seconds", type=float, default=2700, help="单次工作日的墙钟上限")
     ap.add_argument("-v", "--verbose", action="store_true", help="把详细日志也打到 stdout（默认只写 logs/play/）")

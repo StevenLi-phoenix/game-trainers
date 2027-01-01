@@ -22,9 +22,9 @@
 """
 from __future__ import annotations
 
-import time
 from typing import Any, Callable, Iterable
 
+from .clock import show_mode, time
 from . import knowledge as kb
 from . import trace as _trace
 from .client import Client, GameError
@@ -460,6 +460,10 @@ def stale_handlers(s: dict, sef_of_passage: dict | None = None) -> list[dict]:
         a = agents.get(m.get("handledBy"))
         st = str((a or {}).get("state")).upper()
         if a is not None and "MANAGE" in st:
+            # AgentModel / ManageCommands.WorkCancel：禁取消时原工作仍占着收容室，
+            # 不把它当空位，也不把处理人记为已取消。没有处理人的熔毁仍照常派。
+            if s.get("workCancelable") is False:
+                continue
             key = (a["id"], m["creature"])
             live.add(key)
             rem = map_travel_s(a, cr, sef_of_passage)
@@ -485,7 +489,7 @@ def stale_handlers(s: dict, sef_of_passage: dict | None = None) -> list[dict]:
         if float(left) > RESCUE_LEFT:
             continue
         if a is not None:
-            if "WORK" in st or travel_s(a, cr, sef_of_passage) <= float(left):
+            if st in ("WORK", "WORKING") or travel_s(a, cr, sef_of_passage) <= float(left):
                 continue
             why = f"a{a['id']} still {travel_s(a, cr, sef_of_passage):.0f}s away ({agent_dept(a, sef_of_passage)}) with {float(left):.0f}s left"
         else:
@@ -625,8 +629,7 @@ def work_blocked(meta, cid, aid, work, dispatched: list | None = None) -> str | 
 
 def _note_workers(s: dict) -> None:
     for a in s.get("agents") or []:
-        st = str(a.get("state")).upper()
-        if ("WORK" in st or "MANAGE" in st) and a.get("target") is not None:
+        if kb.at_work(a) and a.get("target") is not None:
             LAST_WORKER[a["target"]] = a["id"]   # min_escape_pick 的最近结果（workday 记日志用）
 
 
@@ -740,11 +743,29 @@ def meltdown_fallback(m: dict, cr: dict, idle: list[dict], agents: list[dict], m
     return best
 
 
+SUPPABLE = {"Uncontrollable_RedShoes", "Uncontrollable_Machine", "Uncontrollable_SingingMachine_attacker"}
+UNCON: dict = {}        # 员工 id -> 失控类型（agent.click 的返回值；恢复正常就是 None）
+
+
 def harmless_crazy(h: dict) -> bool:
     """manage.state 的 hostiles 里"恐慌员工"的误报：插件把 IsCrazy（= CANNOT_CONTROLL，AgentModel.cs:2318）也算进来，韦尔奇乐牌汽水
     结果“普通”时员工喝饮料的 5.7 秒就是这个状态（Wellcheers.SetDrink -> LoseControl，喝完回血）。人好好的在收容室里，不能派人去打：
-    第 9 周目第 9、10 天各 6 次，每次派 1–2 个同事拿白伤武器去打他。走出收容室的失控（红舞鞋等）照旧算敌对。"""
+    第 9 周目第 9、10 天各 6 次，每次派 1–2 个同事拿白伤武器去打他。走出收容室的失控（红舞鞋等）照旧算敌对。
+    失控类型已知（UNCON）时按游戏界面的规则：只有 SUPPABLE 里的能点成镇压目标（UnitMouseEventManager.cs:172、WorkerModel.IsSuppable）。
+    第 11 周目第 48 天：第 47 天收工时被空虚之梦催眠的人带着失控和无敌进了第二天，叫不醒，9 个人打了 1700 秒。"""
+    kind = h.get("uncontrollable") or UNCON.get(h.get("id"))
+    if h.get("kind") in ("agent", "officer") and h.get("panic") is False and kind and kind not in SUPPABLE:
+        return True
     return h.get("kind") in ("agent", "officer") and h.get("panic") is False and "@creature" in str(h.get("passage"))
+
+
+def show_period(s: dict, period: float) -> float:
+    """讲解局的真实秒。计入本轮读写和计算，慢帧不再另等。只对现场威胁加密采样。"""
+    if (s.get("hostiles") or s.get("bosses") or s.get("gameState") == "PAUSE"
+            or any(not m.get("handledBy") for m in s.get("meltdowns") or [])
+            or any(a.get("attracted") or a.get("state") == "CANNOT_CONTROLL" for a in s.get("agents") or [])):
+        return min(period, .25)
+    return period
 
 
 class RealtimeLoop:
@@ -767,7 +788,10 @@ class RealtimeLoop:
 
     # ---- 读 ----
     def snapshot(self) -> dict | None:
-        cmds = [{"cmd": "manage.state", "args": {"full": True} if self.full_state else {}}] + [{"cmd": c, "args": a} for c, a in self.extra]
+        args = {"full": True} if self.full_state else {}
+        if show_mode():
+            args["show"] = True  # 同帧读取爪的当前阶段
+        cmds = [{"cmd": "manage.state", "args": args}] + [{"cmd": c, "args": a} for c, a in self.extra]
         # 插件事件（trace）：拼进同一个 batch，不多一次往返；插件没有 events.drain 时 tracer 自己关掉
         tr = getattr(self.c, "tracer", None)
         drain = tr.drain_cmd() if tr is not None else None
@@ -803,6 +827,8 @@ class RealtimeLoop:
 
     def on_result(self, action: Action, result: dict) -> None:
         note_dispatch(action, result)
+        if action[0] == "agent.click" and result.get("ok") and isinstance(result.get("result"), dict):
+            UNCON[action[1].get("agent")] = result["result"].get("uncontrollable")
         if self.result_hook:
             self.result_hook(action, result)
         if not result.get("ok"):
@@ -817,10 +843,12 @@ class RealtimeLoop:
                 self.c.call("time.nopause", on=True)
             except GameError:
                 pass
-        try:
-            self.c.call("time.resume")
-        except GameError:
-            pass
+        show = show_mode()
+        if not show:  # StartGame 已经 PLAYING，不碰过场或核心的时间按钮
+            try:
+                self.c.call("time.resume")
+            except GameError:
+                pass
         t0 = time.monotonic()
         try:
             while True:
@@ -828,6 +856,8 @@ class RealtimeLoop:
                 s = self.snapshot()
                 if s is None:
                     return "not-in-workday"
+                if show:
+                    ready = time.monotonic()
                 self.tick += 1
                 if s.get("allDead"):
                     return "all-dead"
@@ -841,12 +871,23 @@ class RealtimeLoop:
                     except GameError as e:
                         self.log(f"day.end failed: {e}")
                 actions = (handle_meltdowns(self.c, s) if self.meltdowns else []) + list(decide(s, self) or [])
+                if show:
+                    issued = time.monotonic()
                 self.execute(actions)
+                period = self.period
+                if show:
+                    done = time.monotonic()
+                    period = show_period(s, period)
+                    tr = getattr(self.c, "tracer", None)
+                    if tr is not None:
+                        tr.event("cycle", tick=self.tick, periodMs=round(1000 * period),
+                                 readMs=round(1000 * (ready-tstart), 2), decisionMs=round(1000 * (issued-ready), 2),
+                                 sendMs=round(1000 * (done-issued), 2), actions=len(actions))
                 if self.max_seconds and time.monotonic() - t0 > self.max_seconds:
                     return "timeout"
                 dt = time.monotonic() - tstart
-                if dt < self.period:
-                    time.sleep(self.period - dt)
+                if dt < period:
+                    time.sleep(period - dt)
         finally:
             if self.set_nopause:
                 try:
@@ -873,7 +914,7 @@ class HybridLoop(RealtimeLoop):
     """
 
     def __init__(self, client: Client, step: float = 1.0, **kw):
-        kw.setdefault("set_nopause", False)
+        kw.setdefault("set_nopause", show_mode())
         super().__init__(client, **kw)
         self.step = step
         self.steps = 0
@@ -882,7 +923,7 @@ class HybridLoop(RealtimeLoop):
     calm = False        # 有敌对单位也不走回合式（格布拉核心：红雾不出走廊，休息时快进）
 
     def stepping(self, s: dict) -> bool:
-        return bool(s.get("hostiles")) and not self.calm and not s.get("noPause") and not s.get("pausePenalty") and not time_locked(s)
+        return not show_mode() and bool(s.get("hostiles")) and not self.calm and not s.get("noPause") and not s.get("pausePenalty") and not time_locked(s)
 
     def execute(self, actions: list[Action]) -> list[dict]:
         s = self.last_state or {}
@@ -912,6 +953,8 @@ class HybridLoop(RealtimeLoop):
                         break
                     time.sleep(0.03)
                 self.steps += 1
+            elif show_mode() and s.get("gameState") == "PAUSE" and s.get("pauseCaller") == "ROULETTE":
+                self.c.call("roulette.cancel")  # 特殊工作按钮可能弹出轮盘，不能空等，也不献祭
             elif s.get("gameState") == "PAUSE" and s.get("pauseCaller") in ("NONE", None):
                 self.c.call("time.resume")
         except GameError as e:
@@ -931,6 +974,8 @@ class StepLoop:
 
     def advance(self, seconds=None, timeout=10.0):
         import time as _t
+        if show_mode():
+            raise GameError("LC_SHOW=1: use HybridLoop instead of StepLoop")
         self.c.call("time.step", seconds=seconds or self.step)
         t0 = _t.time()
         while _t.time() - t0 < timeout:
