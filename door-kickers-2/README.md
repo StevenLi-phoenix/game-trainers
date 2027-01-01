@@ -96,3 +96,9 @@ uv pip install --index https://download.pytorch.org/whl/cpu "torch==2.9.1+cpu"
 | `docs/notes.md` | 经验 |
 
 依赖只有 PyTorch 2.9.1（策略部分）。没有收录：游戏文件、解析出的地图、截图、采样数据、从 exe 提取的类型名列表。没有模型权重。
+
+## 许可与致谢
+
+- 自己写的内容用 [MIT](../LICENSE)，没有收录第三方代码。
+- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
+- 代码与文档：大部分由 AI 编程助手编写，提交记录没有写明型号。整理和经验文档：Claude Opus 5.6。

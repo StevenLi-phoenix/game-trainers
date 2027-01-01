@@ -75,27 +75,10 @@ ACE COMBAT 8 的启动器不经过 EasyAntiCheat，只用于单人战役，联�
    - 本机绝对路径、内网域名和 IP、密钥和令牌；
    - 二进制里的字符串（如 PDB 路径）和图片元数据；
    - 提交的作者和提交者邮箱，要用 GitHub 的 noreply 地址。
-5. 在上面的目录表加一行，有第三方许可例外就补进“许可”，再更新 [CHANGELOG.md](CHANGELOG.md)。
+5. 在该目录的 README 末尾写“许可与致谢”：第三方来源、许可例外、代码由谁写的。顶层 README 只在目录表加一行，再更新 [CHANGELOG.md](CHANGELOG.md)。
 
-## 许可
+## 许可与致谢
 
-作者自己写的内容用 [MIT](LICENSE)。以下部分保留各自的许可，不受根目录的 MIT 覆盖：
+作者自己写的内容用 [MIT](LICENSE)。用到第三方代码或衍生内容的部分保留各自的许可，不受根目录的 MIT 覆盖；具体是哪些、来自哪里、由谁写的，见各目录 README 的“许可与致谢”。
 
-- `kerbal-space-program/rss-ro/mods/MechJebFork/` 和 `kOSFork/`：对 MechJeb2、kOS 的补丁，**GPL-3.0**，全文在各自目录。
-- `kerbal-space-program/rss-ro/mods/EarthCityLights/build.py`：用到 EVE 的公式（MIT），许可在同目录。
-- `kerbal-space-program/rss-ro/mods/` 里的 StockDeltaVFix 和 kOSNative：源码由作者编写，但编译时链接 GPL 程序集。分发编译结果要按 GPL-3.0。
-- `balatro/laya_player/`：来自 laya-balatro（MIT），许可在同目录。
-- `balatro/goldbot/mod/balatro-agent-engine-state.patch`：对 balatro-agent（MIT，4rcadia）的修改，原许可在同目录。
-- `nimby-rails/save/q.overpass` 查询到的 OpenStreetMap 数据按 ODbL 授权；仓库不含地图数据。
-- `euro-truck-simulator-2/plugin/sdk/`：SCS SDK 头文件，许可见目录里的 `sdk_license.txt`；CityHash 移植和 ETS2LA 插件接口（均 MIT）见 [THIRD_PARTY.md](euro-truck-simulator-2/THIRD_PARTY.md)。
-
-其他依赖和参考项目的来源写在各目录的 README 里。
-
-游戏名称和商标归各自权利人所有。
-
-## 致谢
-
-- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
-- 代码与文档：大部分由 AI 编程助手编写。提交记录写明型号的有：F1 Manager 2024 用 Claude Opus 5.6，脑叶公司和 Balatro 用 Claude Opus 5.5；其余项目没有写明型号。
-- 本仓库的整理和经验文档：Claude Opus 5.6。
-- 依赖和参考的开源项目见各目录。
+策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。游戏名称和商标归各自权利人所有。

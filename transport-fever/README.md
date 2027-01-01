@@ -134,8 +134,11 @@ uv run --with lupa python client/tests/test_bridge.py
 
 前者检查设置修复、信箱编码和线路规划，后者用 Lua 5.2 编译全部桥模块并跑一遍收发。
 
-## 依赖与来源
+## 许可与致谢
 
+- 自己写的内容用 [MIT](../LICENSE)，没有收录第三方代码。
+- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
+- 代码与文档：大部分由 AI 编程助手编写，提交记录没有写明型号。整理和经验文档：Claude Opus 5.6。
 - [mcp](https://github.com/modelcontextprotocol/python-sdk)：MCP 服务器。
 - [lupa](https://github.com/scoder/lupa)：只在生成 TF3 数据和跑桥测试时用。
 

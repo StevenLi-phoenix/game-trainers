@@ -108,8 +108,11 @@ Mod 是纯 Lua，不需要编译。改完 `mod/Scripts/` 后重新运行启动�
 
 字段含义、踩过的坑和验证方法见 [docs/notes.md](docs/notes.md)。
 
-## 致谢
+## 许可与致谢
 
+- 自己写的内容用 [MIT](../LICENSE)，没有收录第三方代码。
+- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
+- 代码与文档：大部分由 AI 编程助手编写，提交记录没有写明型号。整理和经验文档：Claude Opus 5.6。
 - [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS)（MIT）：Mod 加载器。
 - [AC8-PGM](https://github.com/JustMonika24769/AC8-PGM)（MIT）和 [AC8-Integrated-Mod](https://github.com/CreeperUX/AC8-Integrated-Mod)（自有代码为 MIT，第三方部分见其说明）：字段语义参考，没有使用它们的代码。
 

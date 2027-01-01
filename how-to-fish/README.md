@@ -124,3 +124,9 @@ g.release_all()
 ## 说明
 
 非官方项目，与 Dazed Games 无关。游戏名称和内容归其权利人所有。
+
+## 许可与致谢
+
+- 自己写的内容用 [MIT](../LICENSE)，没有收录第三方代码；依赖见上面的“依赖”一节。
+- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
+- 代码与文档：大部分由 AI 编程助手编写，提交记录没有写明型号。整理和经验文档：Claude Opus 5.6。

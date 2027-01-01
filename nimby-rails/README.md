@@ -19,3 +19,10 @@
 - **Steam 云**：Steam 库 → 右键游戏 → 属性 → 通用，关掉云存档，否则改过的存档会上传。
 - **创意工坊**：不要上传用工具改过的内容来冒充手工作品。
 - 用 Steam 菜单里的“转至离线”运行。游戏自身是否上传统计数据没有核实。
+
+## 许可与致谢
+
+- 自己写的内容用 [MIT](../LICENSE)。
+- `save/q.overpass` 查询到的 OpenStreetMap 数据按 ODbL 授权；仓库不含地图数据。
+- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
+- 代码与文档：大部分由 AI 编程助手编写，提交记录没有写明型号。整理和经验文档：Claude Opus 5.6。

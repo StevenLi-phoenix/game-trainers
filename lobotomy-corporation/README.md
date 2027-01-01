@@ -129,3 +129,10 @@ MCP 客户端配置示例（`.mcp.json`）：
 - wiki 知识允许使用：抽取阶段当天第一次 `state` 会附上设施内全部异想体和候选的完整管理须知（`story.managementNotes`）。
 - 管理员护栏：`key`、`day.checkpoint`、`title.newgame`、`result.retry`、`reflect.set/call` 默认被插件拒绝，只有存在 `BepInEx/config/lc-admin.flag` 时才放行（见 docs/game-api.md）。
 - 计划约束：扩建、核心抑制、抽取、开工、收工、镇压、重开都按 `client/lobotomy_ctl/schedule.py` 生成的 `lc-plan.json` 校验，不符合就拒绝。放行只能用 `force=true reason=...` 或管理员标志，都会记进 `BepInEx/lc-overrides.log`（见 docs/game-api.md"计划约束"）。
+
+## 许可与致谢
+
+- 自己写的内容用 [MIT](../LICENSE)，没有收录第三方代码。
+- 依赖 [BepInEx](https://github.com/BepInEx/BepInEx)（LGPL-2.1），由使用者自己安装。
+- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
+- 代码与文档：大部分由 Claude Opus 5.5 编写。整理和经验文档：Claude Opus 5.6。

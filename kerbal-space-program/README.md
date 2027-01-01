@@ -134,7 +134,11 @@ python tools/kosd.py                   # 连上 kOS，命令写 run/cmd.txt，�
 - 城市灯光和支腿弹簧只做过离线核对或仿真。
 - `relaynet.ks` 的二级直送构型没飞过，飞过的是带第三级的构型。
 
-## 依赖和第三方来源
+## 许可与致谢
+
+- 自己写的内容用 [MIT](../LICENSE)，下表标为 GPL 的部分和 `EarthCityLights/build.py` 里的公式除外。
+- 策划与监制：[StevenLi-phoenix](https://github.com/StevenLi-phoenix)。
+- 代码与文档：大部分由 AI 编程助手编写，提交记录没有写明型号。整理和经验文档：Claude Opus 5.6。
 
 | 来源 | 许可 | 这里怎么用 |
 |---|---|---|
