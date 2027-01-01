@@ -3,7 +3,7 @@
   <g stroke="#232a35" stroke-width="1"><path d="M0 80H1200M0 160H1200M0 240H1200M240 0V320M480 0V320M720 0V320M960 0V320"/></g>
   <g font-family="Segoe UI, Microsoft YaHei, PingFang SC, sans-serif">
     <text x="72" y="142" font-size="68" font-weight="700" fill="#f2f4f8">game-trainers</text>
-    <text x="74" y="192" font-size="26" fill="#aab4c3">十一款单机游戏的工具存档 · offline only · as is</text>
+    <text x="74" y="192" font-size="26" fill="#aab4c3">单机游戏的工具存档 · offline only · as is</text>
     <g font-size="22" fill="#14181f" font-weight="600">
       <rect x="74" y="226" width="110" height="40" rx="8" fill="#ffb454"/><text x="96" y="254">修改器</text>
       <rect x="200" y="226" width="176" height="40" rx="8" fill="#6cc5ff"/><text x="220" y="254">控制器 / MCP</text>
