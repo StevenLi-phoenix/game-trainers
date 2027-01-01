@@ -1,0 +1,5 @@
+run/
+native/*.dll
+native/*.exe
+record/*/bin/
+record/*/obj/

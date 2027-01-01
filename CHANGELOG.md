@@ -2,6 +2,12 @@
 
 格式遵循 [Keep a Changelog](https://keepachangelog.com/)。本仓库会不定期增加内容，不保证维护和支持。
 
+## [1.2.0] - 2027-01-01
+
+### Added
+
+- llm-desk：让大模型玩 Steam 游戏的共用件（代理循环、后台操作、字幕、录像、看守）。
+
 ## [1.1.1] - 2027-01-01
 
 ### Changed
