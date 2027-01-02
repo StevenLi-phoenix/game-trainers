@@ -199,6 +199,29 @@ def _watch(rest):
     return "\n".join([f"STOPPED WATCHING: {why}"] + ([news] if news else []) + [q.report()])
 
 
+def _done(s):
+    """排过的指令是不是全做完了：活着的人没有排队的动作、不在走、手上没活。站姿、口令之类的状态不算。"""
+    return not any(a[1] == m["id"] and a[2] not in (4, 5, 6) for m in s["me"] if m["hp"] > 0 for a in s["acts"]) \
+        and not any(m["hp"] > 0 and (m["left"] > 1 or m["doing"] in squad.DOING) for m in s["me"])
+
+
+def _thin(text, s):
+    """重新规划也得是整套：活着的人每人有步骤，合计够数。"""
+    alive, steps = sum(m["hp"] > 0 for m in s["me"]), {}
+    for line in text.splitlines():
+        m = re.match(r"(?i)\s*\+?\s*(all|\d[\d,\s]*?)\s*:\s*(.+)", line)
+        if m:
+            n = sum(bool(t.split()) and t.split()[0].lower() not in STANCE for t in re.split(r"[,;]", m[2]))
+            for who in (["all"] if m[1].lower() == "all" else re.findall(r"\d+", m[1])):
+                steps[who] = steps.get(who, 0) + n
+    each = steps.pop("all", 0)
+    covered = alive if each else sum(v > 0 for v in steps.values())
+    total = each * alive + sum(steps.values())
+    if covered >= alive and total >= PER_MAN * alive:
+        return ""
+    return f"error: new plan too small: {total} action steps for {covered} of {alive} troopers, need every living trooper and at least {PER_MAN * alive} in total"
+
+
 def _say(rest):
     lines = []
     for w in rest:  # 有人把一行拆成几个参数传进来时接回去
@@ -209,8 +232,12 @@ def _say(rest):
     q = _squad()
     text = "\n".join(lines)
     late = q.game.state()["t"] > 0
-    if late and not _late_ok(text):  # 整套路线要在 0 秒时排完
-        return "error: orders are only accepted before the clock starts. Queue the whole plan at 0 s (use +, on A/B codes); now only code(), watch(), restart(), and lines made of arrest [id] / secure [id] / extract"
+    if late and not _late_ok(text):  # 整套路线要在 0 秒时排完；全做完了才能再排一套
+        s = q.game.state()
+        if not _done(s):
+            return "error: the queued orders are still running; a new plan is accepted once every living trooper has finished all of them. Until then only code(), watch(), restart(), and lines made of arrest [id] / secure [id] / extract"
+        if why_not := _thin(text, s):
+            return why_not
     done = q.say(text)
     if not late:
         _count(text, q, q.game.state(), done)
