@@ -1,11 +1,12 @@
 """按人下意图：说“谁、到哪扇门哪一侧、怎么开门、往里扔什么、进去看哪里”，走位和坐标由这里和游戏算。
 
-    1: to door3 left, kick, flash, enter NE, face door5
-    2: to door3 right, wait A, enter
+    1: to 3 -7 left, kick, flash, enter right, face 5 -2
+    2: to 3 -7 right, wait A, enter left
     all: stop
 
-门、窗、房间开局自动编号：door1、window1、room1…；地图上北下南，方位写 N NE E SE S SW W NW。一行一个人，步骤用逗号隔开，写完立刻执行；
-行首加 + 是接在现有路线后面，不加是马上换成新命令。步骤见 STEPS。命令、回话、战报都是英文。几个控制者各开一个 Squad，各管各的人。
+地方都用地图上的坐标说（米，北在上，x 向东，z 向南），点在门、窗、人身上就是指它，没有门号和房间号。方位写 N NE E SE S SW W NW。
+一行一个人，步骤用逗号隔开，写完立刻执行；行首加 + 是接在现有路线后面，不加是马上换成新命令。步骤见 STEPS。
+命令、回话、战报都是英文。几个控制者各开一个 Squad，各管各的人。只做玩家在游戏里做得到的事：不替人掐时机自动开火、自动引爆、自动喊口令。
 """
 import math
 import re
@@ -13,57 +14,64 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import chart
 from client import Game, Refused
 import gearinfo
 
 STEPS = """One line per trooper: "1: step, step, ..."  ("1,3: ...", "all: ...", "+1: ..." appends to the current path)
-TARGET = door3 | window2 | room2 [NE] | x z | enemy id
+Everything is a point on the map: x z in metres, read off the grid of chart(). There are no door or room names.
+A point on a door, window or person (within 0.8 m) means that door, window or person. Leave the point out and it is the door or window at hand.
+AIMPOINT = x z | enemy id | N NE E SE S SW W NW
 MOVE
-  to door3 [left|right] | window2 | room2 [NE] | x z     stand next to the door on your own side / at the spot
-  enter [room2] [NE|center] | x z     go in through the door, window or wall hole at hand
-  path x z x z ...     your own line, straight from point to point, no detours
-  to|enter|path ... facing TARGET | NE     keep the gun on it for that whole leg. Legs can differ: path 1 2 facing door3, path 3 2 5 2 facing room4 NE
-  climb [window2]     through a window; tables, sinks and low fences are vaulted on the way by themselves; vault x z forces a straight line over one
+  path x z x z ...     draw the route yourself, point by point, exactly as written. This is the main way to move
+  to x z [left|right]     the tool draws the route: along the walls, out of the lanes in front of doors and windows
+      on a door or window: stand beside it, on your own side; left/right as he faces it
+  enter [x z] [left|right]     through the door or window, off the doorway at once, along the wall into that corner. None = cross to the side away from where he stood
+      a point that is no door: go through the one at hand to that point
+  path|to|enter ... facing AIMPOINT     keep the gun on it for that leg. Legs can differ: path 1 2 facing 4 -3, path 3 2 5 2 facing NE
+  climb [x z]     through a window; tables, sinks and low fences are vaulted on the way by themselves; vault x z forces a straight line over one
   extract     go to the extraction zone
   hold | release     stand still, path and later actions are kept | go on
   stop     cancel the current action and every order; drop kick     cancels only that action
 DOORS, WINDOWS, WALLS
-  breach [door3]     kicks an unlocked door, picks the right tool for a locked one; no door given = the one at hand
-  kick open close lockpick lockgun crowbar hammer shotgun cutter torch steel spycam [door3]     a specific way
-  smash [window2]     clear glass, curtains and obstacles
-  blast door3 | window2 | room2     set a charge and blow it at once (room2 = through its wall); plant ... sets it and waits for detonate or a code
+  breach [x z]     kicks an unlocked door, picks the right tool for a locked one
+  kick open close lockpick lockgun crowbar hammer shotgun cutter torch steel spycam [x z]     a specific way
+  smash [x z]     clear glass, curtains and obstacles
+  plant x z     set a charge on the door, window or wall there; he waits. detonate = blow it, when you say so
 THROW, SHOOT
-  flash frag stinger smoke molotov [TARGET] [left|right] [from x z]     TARGET = door3 / window2 / room2 / x z / enemy id; none = into the door at hand
+  flash frag stinger smoke molotov [x z | enemy id] [left|right] [from x z]     on a door or window: in through it
       a closed door: he stands beside it, opens it and side-throws; left/right picks the side, from x z picks the spot
       nobody ever throws from inside a doorway or square in front of it: if no covered spot works, the step fails and says what does
-  grenade TARGET, rocket TARGET     grenade launcher, rocket launcher
-  suppress TARGET     sustained fire (machine gunner)
+  grenade AIMPOINT, rocket AIMPOINT     grenade launcher, rocket launcher
+  suppress AIMPOINT     sustained fire (machine gunner)
   mountgun [id]     use a fixed machine gun, walking away leaves it
   reload, primary, secondary
-  fire | volley     silent troopers: those on target fire now | everyone on this line fires together once all are on target (alone on the line)
+  fire     silent troopers on target fire now
 LOOK
-  look TARGET | NE     turn the gun there once
-  face TARGET     keep aiming at that exact point while moving. Put it where the enemy will show up, at his distance, not just in his direction:
+  look AIMPOINT     turn the gun there once
+  face AIMPOINT     keep aiming at that exact point while moving. Put it where the enemy will show up, at his distance, not just in his direction:
       on a point too close the gun swings off as he walks, and he has to turn before he can fire
-  strafe TARGET | NE     keep that direction; unlock
+  strafe AIMPOINT     keep that direction; unlock
 STATE
   run walk crouch stand silent loud sync unsync cautious bold
       run = sprint, he does not fire until he walks again: never run past enemies, they stay behind him and shoot him in the back
-      silent = hold fire until fire/volley/code; sync = keep pace with the others
+      silent = hold fire until fire or a code; sync = walk at the pace of the synced men near him
       cautious (on at every start) = stop and shoot when an enemy is in sight, then walk on; bold = keep walking while shooting
   disguise     undercover troopers hide their guns
 PEOPLE, OBJECTIVES  (no id = the nearest)
   secure [id]     untie a hostage, he then follows; follow, unfollow, sendout [id]; arrest [id]; persuade [id]     a civilian points out enemies; scatter [id]
   defuse, sabotage, use [id]
-CODES
+CODES: how several men move as one
   wait A|B|C|D|clear     wait here for the code, or until no enemy is in sight
-  kick door3 on A     works after any step: get there, get ready, act when the code is given
-Lines with only states, looks, reload, weapon switch, detonate, hold or drop act at once, in the order written, and keep the path; together with to/enter they run in order.
-Any such action ends the aim he is holding, as in the game: write "5: reload, face door3". Only "all: silent|loud|cautious|bold" leaves every aim alone.
+  kick 3.1 -7 on A     works after any step: get there, get ready, act when the code is given
+  watch() tells you when everybody waiting for a code is in position; then you call code("A")
+  a stack on a door at 3.1 -7:   1: to 3.1 -7 left, kick on A, enter right    2: to 3.1 -7 right, flash on A, enter left on B
+Lines with only states, looks, reload, weapon switch, detonate, hold or drop act at once, in the order written, and keep the path; together with moves they run in order.
+Any such action ends the aim he is holding, as in the game: write "5: reload, face 3 -7". Only "all: silent|loud|cautious|bold" leaves every aim alone.
 Other lines: "hostage 231: stay | leave"    "sniper: fire | aim 212 | watch x z\""""
 
 DOOR = {"breach": 0, "kick": 20, "open": 21, "close": 22, "lockpick": 30, "lockgun": 31, "crowbar": 27, "steel": 28, "hammer": 29, "shotgun": 34, "cutter": 35, "torch": 37, "spycam": 26}
-CHARGE = ("blast", "plant")
+CHARGE = ("plant",)
 THROW = {"flash": "Flash", "frag": "Frag", "stinger": "Stinger|Concussion|Bang", "smoke": "Smoke", "molotov": "Molotov"}
 PERSON = {"secure": 44, "follow": 42, "unfollow": 43, "sendout": 45, "arrest": 41, "persuade": 46, "scatter": 47}
 WHO = {44: lambda p: p["kind"] == 2 and not p["free"], 42: lambda p: p["free"] and not p["follow"], 43: lambda p: p["follow"], 45: lambda p: p["kind"] == 2 and p["free"],
@@ -205,6 +213,11 @@ class Plan:
         p = self.near(x, z, reach=0.8)
         return self.room[next(self._box(*p, 0, 0))] if p else 0
 
+    def opening(self, x, z):
+        """这一点指的是哪扇门或窗：("door"|"window", 号)；附近没有就是 None。"""
+        near = [(math.dist((x, z), (d["x"], d["z"])), k, n) for k, g in (("door", self.doors), ("window", self.windows)) for n, d in g.items()]
+        return min(near)[1:] if near and min(near)[0] <= 0.8 else None
+
     def same(self, a, b):
         """两点在不在同一片里，不用过门就走得到。"""
         return self.whole.get(self.room_at(*a)) == self.whole.get(self.room_at(*b))
@@ -218,24 +231,26 @@ class Plan:
         dx, dz = compass(corner)
         return max(cells, key=lambda p: (p[0] - cx) * dx + (p[1] - cz) * dz)
 
-    def breach(self, room, at, reach):
-        """炸墙进这间屋：离 at 最近、走得到、墙后就是它的位置。"""
-        best = None
-        for i in self.rooms[room]:
+    def breach(self, spot, at, reach):
+        """炸 spot 那里的墙：离它最近、这一侧走得到的位置。"""
+        best, mine = None, self.whole.get(self.room_at(*at))
+        for i in self._box(*spot, 1.2, 1.2):
+            if self.room[i] <= 0:
+                continue
             for step in (1, -1, self.w, -self.w):
                 j, n = i + step, 1
                 while n < 5 and 0 <= j < len(self.room) and not self.room[j]:
                     j, n = j + step, n + 1
-                if not (1 < n < 5 and 0 <= j < len(self.room)) or self.room[j] == -1 or self.whole[self.room[j]] == self.whole[room]:
+                if not (1 < n < 5 and 0 <= j < len(self.room)) or self.room[j] == -1 or self.whole[self.room[j]] == self.whole[self.room[i]]:
                     continue
                 a, b = self.xz(j), self.xz(i)
                 x, z = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
-                d = math.dist(at, a)
+                d = math.dist(spot, (x, z)) + (self.whole[self.room[j]] != mine)
                 if best and d >= best[0] or any(math.dist((x, z), (g["x"], g["z"])) < 1.2 for g in [*self.doors.values(), *self.windows.values()]):
                     continue
                 wall = next((w[0] for w in self.walls if w[1] - 0.2 < x < w[3] + 0.2 and w[2] - 0.2 < z < w[4] + 0.2), None)
                 if wall and reach(a):
-                    best = d, {"id": wall, "x": x, "z": z, "nx": abs(b[0] - a[0]) > 0.1, "nz": abs(b[1] - a[1]) > 0.1, "side": -1 if b[0] + b[1] > a[0] + a[1] else 1, "in": room, "stand": a, "cut": True}
+                    best = d, {"id": wall, "x": x, "z": z, "nx": abs(b[0] - a[0]) > 0.1, "nz": abs(b[1] - a[1]) > 0.1, "side": -1 if b[0] + b[1] > a[0] + a[1] else 1, "in": self.room[i], "stand": a, "cut": True}
         return best and best[1]
 
     def detour(self, a, b):
@@ -255,7 +270,7 @@ class Plan:
                     if room in d["rooms"] and (g is self.doors or d["pass"]):
                         x = d["rooms"][d["rooms"][0] == room]
                         if x and x > 0:
-                            todo.append((n + cost, x, path + [f"window{i}"] * cost))
+                            todo.append((n + cost, x, path + [f"the window at ({d['x']:.1f},{d['z']:.1f})"] * cost))
             todo.sort(key=lambda t: t[0])
         return []
 
@@ -277,23 +292,19 @@ class Plan:
         return 0 <= deep < 6 and off < 0.55 + 0.3 * deep  # 门洞里看出来是个越远越宽的扇面
 
     def table(self):
-        side = lambda d: " - ".join(f"room{r}" if r > 0 and r not in self.outside else "outside" for r in d["rooms"])
-        doors = [f"door{n} ({d['x']:.1f},{d['z']:.1f}) {side(d)}" + (" LOCKED" if "locked" in d["what"] else "") + through(d["flags"])
-                 for n, d in self.doors.items()]
-        doors += [f"window{n} ({d['x']:.1f},{d['z']:.1f}) {side(d)}" + ("" if len(d["pass"]) == 2 else " cannot be climbed" if not d["pass"] else f" climbs only from room{d['rooms'][0 if -1 in d['pass'] else 1]}") for n, d in self.windows.items()]
-        rooms, linked = [], self.linked()
-        for r, cells in self.rooms.items():
-            if r not in linked:
-                continue  # 墙外走不进去的空地
-            p = [self.xz(i) for i in cells]
-            rooms.append(f"room{r} x {min(a for a, _ in p):.1f}..{max(a for a, _ in p):.1f} z {min(b for _, b in p):.1f}..{max(b for _, b in p):.1f} {len(cells) * self.cell ** 2:.0f}m2" + (" open to " + " ".join(f"room{t}" for t in sorted(self.touch[r])) if self.touch[r] else ""))
-        return "\n".join([f"MISSION: {self.title}"] + [f"GOAL: {self.goal}"] * bool(self.goal) + doors + rooms + [f"fence ({a:.1f},{b:.1f})-({c:.1f},{d:.1f}) {high:.1f}m high" + (" throw over it" if high < 3 else "") + through(flags) for a, b, c, d, flags, high in self.fences] + [f"extraction zone ({x:.1f},{z:.1f})" for x, z in self.rescue])
+        """门、窗、矮墙都在哪。"""
+        way = lambda d, s: ("E" if s * d["nx"] > 0 else "W") if d["nx"] else ("S" if s * d["nz"] > 0 else "N")
+        out = [f"MISSION: {self.title}"] + [f"GOAL: {self.goal}"] * bool(self.goal)
+        out += [f"door ({d['x']:.1f},{d['z']:.1f})" + (" LOCKED" if "locked" in d["what"] else "") + through(d["flags"]) for d in self.doors.values()]
+        out += [f"window ({d['x']:.1f},{d['z']:.1f})" + ("" if len(d["pass"]) == 2 else " cannot be climbed" if not d["pass"] else f" climbs only from the {way(d, next(iter(d['pass'])))} side") for d in self.windows.values()]
+        out += [f"fence ({a:.1f},{b:.1f})-({c:.1f},{d:.1f}) {high:.1f}m high" + (" throw over it" if high < 3 else "") + through(flags) for a, b, c, d, flags, high in self.fences if min(c - a, d - b) < 1]
+        return "\n".join(out + [f"extraction zone ({x:.1f},{z:.1f})" for x, z in self.rescue])
 
 
 class Squad:
     def __init__(self, name="lead", mine=None):
         """mine 是归我管的队员号（1 起）；不写就是全部，也不独占。"""
-        self.game, self.mine, self.hints = Game(name), mine, {}
+        self.game, self.mine, self.hints, self.lines, self.rooms = Game(name), mine, {}, {}, {}
         self.load()
         if mine:
             self.game.claim(*(self.people[n] for n in mine))
@@ -334,10 +345,9 @@ class Squad:
                 continue
             who = list(self.mine or [n for n, i in self.people.items() if state[i]["hp"] > 0]) if m[2].lower() == "all" else [int(n) for n in re.findall(r"\d+", m[2])]
             steps = [t.strip() for t in re.split(r"[,;]\s*", m[3]) if t.strip()]
-            if [t.lower() for t in steps] in (["fire"], ["volley"]):
+            if [t.lower() for t in steps] == ["fire"]:
                 try:
-                    ids = [self.people[n] for n in who]
-                    out[m[2]] = f"{self.game.fire(*ids)} fired" if steps[0].lower() == "fire" else self.game.volley(*ids) or "they fire together once all are on target"
+                    out[m[2]] = f"{self.game.fire(*(self.people[n] for n in who))} fired"
                 except KeyError as e:
                     out[m[2]] = f"no trooper {e.args[0]}"
                 except Refused as e:
@@ -361,6 +371,8 @@ class Squad:
                     self.at_step, self.marks, orders = steps[0] if steps else "", ([], []), ""
                     orders = self._steps(n, state[i], steps, bool(m[1]), taken)
                     out[n] = self.game.order(i, orders, add=bool(m[1])) or "ok"
+                    self.lines[n] = (self.lines.get(n, []) if m[1] else []) + self.line
+                    self.rooms[n] = (self.rooms.get(n, set()) if m[1] else set()) | self.visits
                 except KeyError as e:
                     out[n] = f"no trooper {e.args[0]}"
                 except (Refused, ValueError) as e:
@@ -378,7 +390,7 @@ class Squad:
             to = float(x), float(z)
             if self._far(at, to) == math.inf:
                 over = self.plan.detour(at, to)
-                return ": no door leads there, climb " + ", ".join(over) + " first, or blast a wall" if over else ": only by blasting a wall"
+                return ": no door leads there, climb " + ", ".join(over) + " first, or breach a wall" if over else ": only by blasting a wall"
             at = to
         return ""
 
@@ -413,7 +425,11 @@ class Squad:
         at = (me["ex"], me["ez"]) if add else (me["x"], me["z"])
         door = None
         each = []
+        start, went = at, set()  # went：他会进去、路过或往里扔东西的那几间
         for step in filter(None, (s.strip() for s in steps)):
+            if re.search(r"(?i)\b(door|window|room)s?\s*\d", step):
+                self.at_step = step
+                raise ValueError("there are no door or room names, write the point x z from the map")
             if m := re.match(r"(?i)((?:to|enter|path|vault|climb|extract)\b.*?)\s+facing\s+(.+?)(\s+on\s+(?:[A-D]|clear))?$", step):
                 each += [("strafe " if compass(m[2].upper()) else "face ") + m[2], m[1] + (m[3] or "")]
             else:
@@ -424,14 +440,14 @@ class Squad:
             self.at_step = step
             marks.append((len(out), step))
             code = ""
-            if m := re.match(r"(?i)(.+?)\s+on\s+([A-D]|clear)$", step):  # kick door3 on A
+            if m := re.match(r"(?i)(.+?)\s+on\s+([A-D]|clear)$", step):  # kick 3.1 -7 on A
                 step, code = m[1], "clear" if m[2].lower() == "clear" else m[2].upper()
                 if step.lower().startswith("enter"):
                     out.append("wait " + code)
                     code = ""
-            words = re.sub(r"(?i)\b(door|window|room)\s*(\d+)", r"\1\2", step).split()
+            words = step.split()
             stand = hand = None
-            if words and words[0].lower() in THROW:  # flash door3 right | frag 212 | smoke 3 4 from 1 2
+            if words and words[0].lower() in THROW:  # flash 3.1 -7 right | frag 212 | smoke 3 4 from 1 2
                 low = [w.lower() for w in words]
                 if "from" in low:
                     k = low.index("from")
@@ -446,9 +462,10 @@ class Squad:
                     who = self._seen(nums[0])
                     words[words.index(nums[0]):words.index(nums[0]) + 1] = ["%.2f" % who["x"], "%.2f" % who["z"]]
             verb, rest = words[0].lower(), [w.lower() for w in words[1:]]
-            if code and verb in ("to", "extract"):
+            if code and verb in ("to", "extract", "path", "vault"):
                 steps_ = self._steps(n, {"ex": at[0], "ez": at[1]}, [step], True, taken)
                 out += [steps_, "wait " + code]
+                went |= self.visits
                 at = tuple(float(v) for v in steps_.split()[-2:])
                 door = self._here(at) or door
                 continue
@@ -456,16 +473,21 @@ class Squad:
             if verb == "stop":
                 if add or len(steps) > 1:
                     raise ValueError("write stop alone")
+                self.line, self.visits = [], set()
                 return ""
-            named, pane, room = (next((int(w[len(k):]) for w in rest if re.fullmatch(k + r"\d+", w)), None) for k in ("door", "window", "room"))
+            named = pane = None
             corner = next((w.upper() for w in rest if compass(w.upper())), "")
             xz = [float(w) for w in rest if re.fullmatch(r"-?\d+(?:\.\d+)?", w)]
-            for k, i, g in (("door", named, plan.doors), ("window", pane, plan.windows), ("room", room, plan.rooms)):
-                if i is not None and i not in g:
-                    raise ValueError(f"no {k}{i} on this map")
+            hand = next((w for w in rest if w in ("left", "right")), None)
+            if len(xz) == 2 and verb not in AIM and verb not in ("path", "vault"):
+                if hit := plan.opening(*xz):  # 点在门窗上，说的就是那扇门、那扇窗
+                    named, pane = (hit[1], None) if hit[0] == "door" else (None, hit[1])
+                    xz = []
+                elif verb in DOOR or verb in ("smash", "climb"):
+                    raise ValueError(f"there is no {'door' if verb in DOOR else 'window'} at ({xz[0]:.1f},{xz[1]:.1f}), see layout()")
             if (named or pane) and verb not in AIM:
                 door = self._gap(plan.doors[named] if named else plan.windows[pane], at)
-            elif not door and (verb in DOOR or verb in THROW or verb in CHARGE or verb in ("enter", "smash", "climb")) and not room and not xz:
+            elif not door and (verb in DOOR or verb in THROW or verb in CHARGE or verb in ("enter", "smash", "climb")) and not xz:
                 door = self._here(at, "window" if verb in ("smash", "climb") else "door" if verb in DOOR else "")  # 人已经贴在门边，不用再说是哪扇
             if verb in MODE and not rest:
                 out.append(MODE[verb])
@@ -473,20 +495,18 @@ class Squad:
                 if pane:
                     at = door["stand"]
                 elif named:
-                    at = self._beside(door, "right" if "right" in rest else "left")
-                elif room:
-                    at = plan.spot(room, corner)
+                    at = self._beside(door, hand or self._close(door, at))
                 elif len(xz) == 2:
                     at = tuple(xz)
                 else:
-                    raise ValueError(f"{step}: to where? door3, window2, room2 or x z")
+                    raise ValueError(f"{step}: to where? write x z")
                 at = self._apart(at, taken)
                 out.append("go %.2f %.2f" % at)
             elif verb in DOOR:
                 if not door or door["pane"]:
                     raise ValueError(f"{verb} which door?")
                 if math.dist(at, (door["x"], door["z"])) > 1.3:
-                    at = self._beside(door, "left")
+                    at = self._beside(door, hand or self._close(door, at))
                     out.append("go %.2f %.2f" % at)
                 out.append(f"{mark}act {DOOR[verb]} {door['id']}")
                 if verb not in ("spycam", "close"):
@@ -509,18 +529,16 @@ class Squad:
                     at = bx + (bx - ax) / far * 0.15, bz + (bz - az) / far * 0.15
                     out.append("line %.2f %.2f" % at)
             elif verb in CHARGE:
-                if room:
-                    door = plan.breach(room, at, lambda p: self._far(at, p) < math.inf)
+                if len(xz) == 2:
+                    door = plan.breach(xz, at, lambda p: self._far(at, p) < math.inf)
                     if not door:
-                        raise ValueError(f"no wall can be blasted into room{room}")
+                        raise ValueError(f"no wall can be blasted at ({xz[0]:.1f},{xz[1]:.1f}), give a point on the wall")
                 if not door:
-                    raise ValueError(f"{verb} what? door3, window2 or room2")
-                spot = door.get("stand") if door.get("cut") or door.get("pane") else self._beside(door, "right" if "right" in rest else "left")
+                    raise ValueError("plant where? write x z on a door, window or wall")
+                spot = door.get("stand") if door.get("cut") or door.get("pane") else self._beside(door, hand or self._close(door, at))
                 if math.dist(at, spot) > 0.3 and (spot == door.get("stand") or math.dist(at, (door["x"], door["z"])) > 1.3):
                     at = spot
                     out.append("go %.2f %.2f" % at)
-                if verb == "blast" and not mark:
-                    out.append("blast")
                 out.append(f"{mark}act 24 {door['id']}")
                 opened.add(door["id"])
             elif verb in THROW:
@@ -530,8 +548,6 @@ class Squad:
                     raise ValueError(f"no {verb} left, he has " + (", ".join(f"{k['name']} x{k['n']}" for k in have) or "nothing to throw"))
                 if len(xz) == 2:
                     to = xz
-                elif room:
-                    to = plan.spot(room, corner)
                 elif door:
                     to = self._inside(door, 2.0)
                 else:
@@ -555,7 +571,7 @@ class Squad:
                 sides = {h: self._beside(gate, h) for h in ("left", "right")} if gate else {}
                 bare = lambda p: plan.exposed(p, gate)
                 def refuse(why):  # 任何情况都不在门洞里、门口正对面扔：做不到就说清还能怎么扔
-                    into = [f"{k}{i}" for k, g in (("door", plan.doors), ("window", plan.windows)) for i, d in g.items() if plan.room_at(*to) in d["rooms"]]
+                    into = [f"{d['x']:.1f} {d['z']:.1f}" for g in (plan.doors, plan.windows) for d in g.values() if plan.room_at(*to) in d["rooms"]]
                     raise ValueError(f"{why}. Nobody throws from inside a doorway or square in front of it. What works: "
                                      + ("go beside " + " / ".join(into[:4]) + f" and write '{verb} {into[0]} left|right', " if into else "")
                                      + "or 'from x z' with a covered spot, or throw at another point")
@@ -589,25 +605,20 @@ class Squad:
                 if spot:
                     at = spot
                     out.append("go %.2f %.2f" % at)
+                went.add(plan.room_at(*to))
                 out.append(mark + "throw %d %.2f %.2f" % (slot, *to) + (f" {via['id']}" if via else f" {gate['id']} 1" if after else ""))
             elif verb == "enter":
-                if len(xz) == 2:
-                    at = self._apart(tuple(xz), taken)
-                    out.append("go %.2f %.2f" % at)
-                    continue
-                if not room:
-                    if not door:
-                        raise ValueError("enter what? room2, or go to a door first")
-                    room = door["in"]
-                    if not room:
-                        raise ValueError("there is no standing room behind this door")
-                    # 窗和炸开的墙，寻路不认，照直线过去
-                    out.append(("line" if door.get("pane") or door.get("cut") else "go") + " %.2f %.2f" % self._inside(door, 0.9 if door.get("pane") else 0.8))
-                big = len(plan.rooms[room]) * plan.cell ** 2 > 60  # 室外整片算一间，正中在大街上；这种停在门口
-                at = self._apart(self._inside(door, 1.5) if big and door and not corner else plan.spot(room, corner), taken)
+                if not door:
+                    raise ValueError("enter where? write the x z of the door or window, or go to one first")
+                if not door["in"]:
+                    raise ValueError("there is no standing room behind this opening")
+                # 窗和炸开的墙，寻路不认，照直线过去
+                inside = self._inside(door, 0.9 if door.get("pane") else 0.8)
+                out.append(("line" if door.get("pane") or door.get("cut") else "go") + " %.2f %.2f" % inside)
+                at = self._apart(tuple(xz) if len(xz) == 2 else self._corner(door, hand or ("right" if self._close(door, at) == "left" else "left")), taken)
                 out.append("go %.2f %.2f" % at)
             elif verb in AIM:
-                way = corner and not room and compass(corner)
+                way = corner and compass(corner)
                 if way and verb in ("look", "strafe", "face"):
                     to = at[0] + way[0] * 30, at[1] + way[1] * 30
                 elif len(xz) == 1:
@@ -616,12 +627,12 @@ class Squad:
                     if AIM[verb] in ("look", "strafe", "face"):
                         out.append(mark + "%s %.2f %.2f %d" % (AIM[verb], *to, who["id"]))
                         continue
-                elif named or pane or room or len(xz) == 2:
+                elif len(xz) == 2:
                     to = self._aim(" ".join(rest))
                 else:
-                    raise ValueError(f"{step}: at what? door3, window2, room2, x z or an enemy id")
+                    raise ValueError(f"{step}: at what? write x z, an enemy id, or N NE E SE S SW W NW")
                 out.append(mark + AIM[verb] + " %.2f %.2f" % tuple(to) + {"grenade": " 15", "rocket": " 16"}.get(verb, ""))
-                if verb == "face" and (pane or len(xz) == 2) and step is each[-1] and not self._sees(at, [to])[0]:
+                if verb == "face" and step is each[-1] and not self._sees(at, [to])[0]:
                     self.hints[n] = f"he cannot see ({to[0]:.1f},{to[1]:.1f}) from ({at[0]:.1f},{at[1]:.1f}), something is in the way"
             elif verb == "wait":
                 code = rest[0] if rest else ""
@@ -664,7 +675,45 @@ class Squad:
         if now:  # 站着做的动作会顶掉前面的瞄准，那样的瞄准不用下
             aims = [bool(re.match("face|strafe|look ", o)) for o in out]
             out = [o for k, o in enumerate(out) if not aims[k] or all(aims[k:])]
+        return self._draw(n, start, "; ".join(out), went, add)
+
+    def _draw(self, n, at, orders, went, add):
+        """把“走到那里”换成贴墙的路线；顺便记下他走的线和经过哪几间。"""
+        out, line = [], [at]
+        for o in filter(None, (o.strip() for o in orders.split(";"))):
+            if m := re.fullmatch(r"(go|line) ([-\d. ]+)", o):
+                v = [float(w) for w in m[2].split()]
+                pts = list(zip(v[::2], v[1::2]))
+                if m[1] == "go" and len(pts) == 1 and math.dist(line[-1], pts[0]) > 1:
+                    rough = self.game.ask("route", *line[-1], *pts[0])["route"]
+                    drawn = chart.hug(self.plan, line[-1], pts[0], [tuple(p) for p in rough]) if rough and math.dist(rough[-1], pts[0]) < 1 else None
+                    if drawn:
+                        pts, o = drawn, "line " + " ".join("%.2f %.2f" % tuple(p) for p in drawn)
+                line += pts
+            out.append(o)
+        for a, b in zip(line, line[1:]):
+            k = max(1, round(math.dist(a, b) / 0.25))
+            went |= {self.plan.room_at(a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k) for j in range(1, k + 1)}
+        self.visits, self.line = went, line
         return "; ".join(out)
+
+    def _close(self, d, at):
+        """面朝门时，他离左边近还是右边近。"""
+        return min(("left", "right"), key=lambda h: math.dist(at, self._beside(d, h)))
+
+    def _corner(self, d, hand):
+        """进门以后这一侧的墙角：贴着门这面墙尽量往边上走，家具挡着就绕开，得是一进门就看得见的地方。"""
+        s, k = d["side"], 1 if hand == "left" else -1
+        tx, tz = (0, k * s) if d["nx"] else (-k * s, 0)
+        at, spots = self._inside(d, 0.8), []
+        clear, lanes = chart._clear(self.plan), chart._lanes(self.plan)
+        for i in self.plan._box(d["x"], d["z"], 6, 6):
+            x, z = self.plan.xz(i)
+            side, deep = (x - d["x"]) * tx + (z - d["z"]) * tz, -s * ((x - d["x"]) * d["nx"] + (z - d["z"]) * d["nz"])
+            if self.plan.free[i] and self.plan.room[i] == d["in"] and side > 0.3 and 0.3 < deep < 3.5 and clear[i] >= 0.25:
+                spots.append((min(side, 5) - 1.1 * max(0, deep - 0.8) - 0.3 * lanes.get(i, 0), (x, z)))
+        spots = [p for _, p in sorted(spots, reverse=True)[::2][:80]]
+        return next((p for p, v in zip(spots, self._sees(at, spots)) if v), at) if spots else at
 
     def _shut(self, door):
         return bool(door["flags"] & 2) and not next((d[1] or d[3] for d in self.game.state()["doors"] if d[0] == door["id"]), False)
@@ -724,23 +773,21 @@ class Squad:
         x, z = d["x"] - d["side"] * d["nx"] * deep, d["z"] - d["side"] * d["nz"] * deep
         return self.plan.near(x, z, d["in"] or None, 1.5) or (x, z)
 
+    def chart(self, s=None):
+        """整张地图：坐标网格、门窗、人、排好的路线。"""
+        s = s or self.game.state()
+        return chart.picture(self.plan, s, self.people, sorted(self.lines.items()))
+
     # ---- 掩体和视线 ----
     def _aim(self, what):
-        """“door3”“window2”“room2 NE”“x z”“敌人编号”→ 坐标。"""
-        what = re.sub(r"(?i)\b(door|window|room)\s+(\d+)", r"\1\2", str(what).strip())
-        if m := re.match(r"(?i)(door|window)(\d+)", what):
-            d = (self.plan.doors if m[1].lower() == "door" else self.plan.windows).get(int(m[2]))
-            if d:
-                return d["x"], d["z"]
-        elif m := re.match(r"(?i)room(\d+)\s*([NSEW]{1,2})?\b", what):
-            if int(m[1]) in self.plan.rooms:
-                return self.plan.spot(int(m[1]), (m[2] or "").upper())
-        elif len(v := [float(w) for w in re.findall(r"-?\d+(?:\.\d+)?", what)]) == 2:
+        """“x z”“敌人编号”→ 坐标。"""
+        v = [float(w) for w in re.findall(r"(?<![a-z\d.])-?\d+(?:\.\d+)?", str(what).lower())]
+        if len(v) == 2:
             return tuple(v)
-        elif len(v) == 1:
+        if len(v) == 1:
             who = self._seen(v[0])
             return who["x"], who["z"]
-        raise ValueError(f"no {what} on this map")
+        raise ValueError(f"cannot read \"{what}\": write a point x z, or an enemy id")
 
     def _sees(self, at, targets):
         """从 at 看得见哪些目标（门关着也算挡住）；目标是门窗时看它朝自己这一侧。"""
@@ -751,27 +798,20 @@ class Squad:
         return self.game.ask("sight", *(f"{v:.2f}" for v in (*at, *flat)))["sight"] if flat else []
 
     def spot(self, what):
-        """站在某一点（“x z”“door3”“room2 NE”）：哪几面有掩体，看得见哪些门窗和屋角。"""
+        """站在某一点（“x z”）：哪几面有掩体，看得见哪些门窗。"""
         at = self.plan.near(*self._aim(what)) or self._aim(what)
         names, pts = [], []
         for k, g in (("door", self.plan.doors), ("window", self.plan.windows)):
             for n, d in g.items():
-                names.append(f"{k}{n}"), pts.append((d["x"], d["z"]))
-        for n in sorted(self.plan.linked() & set(self.plan.rooms)):
-            for c in ("NE", "SE", "SW", "NW"):
-                names.append(f"room{n} {c}"), pts.append(self.plan.spot(n, c))
+                names.append(f"{k} ({d['x']:.1f},{d['z']:.1f})"), pts.append((d["x"], d["z"]))
         see = [n for n, ok in zip(names, self._sees(at, pts)) if ok]
-        return f"({at[0]:.1f},{at[1]:.1f}) room{self.plan.room_at(*at)}: cover {faces(self.game.ask('cover', *at)['cover'][0])}; sees {', '.join(see) or 'nothing'}"
+        return f"({at[0]:.1f},{at[1]:.1f}): cover {faces(self.game.ask('cover', *at)['cover'][0])}; sees {', '.join(see) or 'nothing'}"
 
     def cover(self, where, toward, n=8):
-        """where（“room2”或“x z”附近 4 米）里挡得住 toward 方向的站位，近的在前，写明从那里看不看得见 toward。"""
+        """where（“x z”附近 4 米）里挡得住 toward 方向的站位，近的在前，写明从那里看不看得见 toward。"""
         to, where = self._aim(toward), str(where).strip()
-        if m := re.fullmatch(r"(?i)room\s*(\d+)", where):
-            cells = [self.plan.xz(i) for i in self.plan.rooms.get(int(m[1]), [])]
-            near = to
-        else:
-            near = self._aim(where)
-            cells = [self.plan.xz(i) for i in self.plan._box(*near, 4, 4) if self.plan.free[i] and self.plan.room[i] > 0]
+        near = self._aim(where)
+        cells = [self.plan.xz(i) for i in self.plan._box(*near, 4, 4) if self.plan.free[i] and self.plan.room[i] > 0]
         cells = sorted(cells, key=lambda p: math.dist(p, near))[:1500]
         good = []
         for k in range(0, len(cells), 200):
@@ -782,7 +822,7 @@ class Squad:
                     good.append((p, mask))
             if len(good) >= n:
                 break
-        return "\n".join(f"({p[0]:.1f},{p[1]:.1f}) room{self.plan.room_at(*p)} {math.dist(p, to):.0f}m from it, cover {faces(mask)}, {'sees it' if self._sees(p, [to])[0] else 'does not see it'}" for p, mask in good[:n]) or "no cover against that direction around here"
+        return "\n".join(f"({p[0]:.1f},{p[1]:.1f}) {math.dist(p, to):.0f}m from it, cover {faces(mask)}, {'sees it' if self._sees(p, [to])[0] else 'does not see it'}" for p, mask in good[:n]) or "no cover against that direction around here"
 
     # ---- 看 ----
     def report(self, s=None):
@@ -791,7 +831,6 @@ class Squad:
         if s["screen"] != 8:
             return "not in a mission"
         ids = {i: n for n, i in self.people.items()}
-        where = lambda p: f"room{r}" if (r := self.plan.room_at(p["x"], p["z"])) else "doorway"
         out = [f"{s['t'] / 1000:.1f}s" + (" PAUSED" if s["paused"] else "") + (f" {self._end(s['end'])}" if "end" in s else "")]
         for m in sorted(s["me"], key=lambda m: m["id"]):
             mine = [a for a in s["acts"] if a[1] == m["id"] and a[2] not in (4, 5, 6)]
@@ -800,21 +839,21 @@ class Squad:
             if m["hp"] <= 0:
                 out.append(f"{who} DOWN")
                 continue
-            out.append(f"{who} {where(m)} ({m['x']:.1f},{m['z']:.1f}) hp {m['hp']:.0f} ammo {m['ammo']}" + (f"+{m['shells']} grenades" if m["shells"] else "") + f" facing {WAYS[round(math.degrees(math.atan2(m['face'][1], m['face'][0])) / 30) % 12]} cover {faces(m['cover'])}"
+            out.append(f"{who} ({m['x']:.1f},{m['z']:.1f}) hp {m['hp']:.0f} ammo {m['ammo']}" + (f"+{m['shells']} grenades" if m["shells"] else "") + f" facing {WAYS[round(math.degrees(math.atan2(m['face'][1], m['face'][0])) / 30) % 12]} cover {faces(m['cover'])}"
                        + "".join(f" {t}" for k, t in STATE if m[k]) + (" SUPPRESSED" if m["supp"] else "") + (" " + DOING[m["doing"]] if m["doing"] in DOING else "") + (f" ({m['rest'] / 1000:.1f}s of {m['need'] / 1000:.0f}s left)" if m["rest"] else "")
                        + (" moving" if m["left"] > 1 else "") + (f"; next: {todo}" if todo else ""))
         for p in s["seen"]:
             if not p["down"]:
-                out.append(f"{KINDS.get(p['kind'], 'person')} {p['id']} {where(p)} ({p['x']:.1f},{p['z']:.1f})" + (" HVT" if p["vip"] else "") + (" surrendered" if p["gaveup"] else "") + (" untied" if p["free"] and p["kind"] == 2 else " in custody" if p["free"] else "") + (f" follows #{ids.get(p['follow'], p['follow'])}" if p["follow"] else ""))
+                out.append(f"{KINDS.get(p['kind'], 'person')} {p['id']} ({p['x']:.1f},{p['z']:.1f})" + (" HVT" if p["vip"] else "") + (" surrendered" if p["gaveup"] else "") + (" untied" if p["free"] and p["kind"] == 2 else " in custody" if p["free"] else "") + (f" follows #{ids.get(p['follow'], p['follow'])}" if p["follow"] else ""))
         for t in s["things"]:
-            out.append(f"{THINGS[t[1]]} {t[0]} {where({'x': t[2], 'z': t[3]})} ({t[2]:.1f},{t[3]:.1f})" + (f" {t[4]}s left, defusing takes {t[6] / 1000:.0f}s" if t[1] == 1 else " OBJECTIVE" if t[1] == 2 and t[4] else ""))
+            out.append(f"{THINGS[t[1]]} {t[0]} ({t[2]:.1f},{t[3]:.1f})" + (f" {t[4]}s left, defusing takes {t[6] / 1000:.0f}s" if t[1] == 1 else " OBJECTIVE" if t[1] == 2 and t[4] else ""))
         for t in s["snipers"]:
             out.append("sniper " + (f"on {t['target']}" if t["target"] else "no target") + (", behind cover" if t["cover"] else "") + (f", can fire in {t['wait'] / 1000:.1f}s" if t["wait"] and t["target"] else ", can fire" if t["hit"] else ""))
         if "end" in s:
             out.append("LOG:\n" + self.story("WARN"))
         down = sum(1 for p in s["seen"] if p["down"] and p["kind"] == 1)
-        names = {d["id"]: n for n, d in self.plan.doors.items()}
-        out.append(f"enemies down {down}; open doors " + (" ".join(f"door{names[d[0]]}" for d in s["doors"] if d[1] or d[3]) or "none"))
+        names = {d["id"]: f"({d['x']:.1f},{d['z']:.1f})" for d in self.plan.doors.values()}
+        out.append(f"enemies down {down}; open doors " + (" ".join(names[d[0]] for d in s["doors"] if d[1] or d[3]) or "none"))
         return "\n".join(out)
 
     def _end(self, why):
@@ -826,9 +865,7 @@ class Squad:
         since 是从第几条起，state()["story"] 是现在有几条。"""
         ids = {i: f"#{n}" for n, i in self.people.items()}
         name = lambda i, kind=None: ids.get(i) or f"{KINDS.get(kind, 'human')} {i}"
-        near = lambda x, z: next((f"door{n}" for n, d in self.plan.doors.items() if math.dist((x, z), (d["x"], d["z"])) < 1), "outside")
-        where = lambda x, z: f"room{r}" if (r := self.plan.room_at(x, z)) else near(x, z)
-        things = {**{d["id"]: f" door{n}" for n, d in self.plan.doors.items()}, **{d["id"]: f" window{n}" for n, d in self.plan.windows.items()}}
+        things = {d["id"]: f" {k} ({d['x']:.1f},{d['z']:.1f})" for k, g in (("door", self.plan.doors), ("window", self.plan.windows)) for d in g.values()}
         act = lambda e: DID_WHAT.get(e["act"], f"action {e['act']}") + (things.get(e["target"], f" {e['target']}") if e["target"] else "")
         out, run = [], None
         for e in self.game.ask("story", since)["story"]:
@@ -842,11 +879,11 @@ class Squad:
                     run = {"key": key, "t": t, "t0": t, "hp": e["hp"], "lost": lost, "n": 1}
                 what = DAMAGE.get(e["type"], "damage")
                 side = ("N" if e["dz"] > 0.38 else "S" if e["dz"] < -0.38 else "") + ("E" if e["dx"] < -0.38 else "W" if e["dx"] > 0.38 else "")
-                by = (f"{name(e['by'], e['byKind'])} ({where(e['bx'], e['bz'])}, {math.dist((e['x'], e['z']), (e['bx'], e['bz'])):.0f}m, {e['gun'] or what})" if "by" in e
+                by = (f"{name(e['by'], e['byKind'])} (at ({e['bx']:.1f}, {e['bz']:.1f}), {math.dist((e['x'], e['z']), (e['bx'], e['bz'])):.0f}m, {e['gun'] or what})" if "by" in e
                       else "sniper support" if "sniper" in e else f"unseen shooter to the {side} ({what})" if side else what)
                 ours, down, hurt = e["kind"] != 1, run["hp"] <= 0, run["lost"] >= 1
                 lv = ("ERROR" if ours else "INFO") if down else "WARN" if ours and (hurt or e["armor"] == 2) else "DEBUG"
-                out.append((run["t0"], lv, f"{name(e['who'], e['kind'])} hit" + (f" x{run['n']}" if run["n"] > 1 else "") + f" by {by} in {where(e['x'], e['z'])} ({e['x']}, {e['z']})" + (f" while {DOING[e['cmd']]}" if e["cmd"] in DOING else "")
+                out.append((run["t0"], lv, f"{name(e['who'], e['kind'])} hit" + (f" x{run['n']}" if run["n"] > 1 else "") + f" by {by} at ({e['x']}, {e['z']})" + (f" while {DOING[e['cmd']]}" if e["cmd"] in DOING else "")
                             + ("" if not e["armor"] else ", armor broke" if e["armor"] == 2 else ", shield hit" if e["armor"] == 3 else ", armor hit" if hurt else ", armor stopped it")
                             + (", DOWN" if down else f", -{run['lost']:.0f} hp, {run['hp']:.0f} left" if hurt else ", no hp lost")))
                 continue
@@ -854,7 +891,7 @@ class Squad:
             if e.get("act") == 0:  # 还没生效就被换掉的空动作
                 continue
             if k == "see":
-                out.append((t, "DEBUG", f"spotted {name(e['who'], e['kind'])} in {where(e['x'], e['z'])} ({e['x']}, {e['z']})"))
+                out.append((t, "DEBUG", f"spotted {name(e['who'], e['kind'])} at ({e['x']}, {e['z']})"))
             elif k == "end":
                 why = self._end(e["why"])
                 cost = [f"{e[a]} of {e[b]} {what}" for a, b, what in (("lost", "team", "troopers down"), ("dead", "held", "hostages dead")) if e[b]]
@@ -862,19 +899,19 @@ class Squad:
             elif k == "daze":
                 ours = e["kind"] != 1
                 by = f" by {e['gun']}" + (f" thrown by {name(e['by'], e['byKind'])}" if "by" in e else "") + f", {e['far']:.0f}m away" if "gun" in e else ""
-                out.append((t, "WARN" if ours else "INFO", f"{name(e['who'], e['kind'])} STUNNED{by} in {where(e['x'], e['z'])} ({e['x']}, {e['z']})"))
+                out.append((t, "WARN" if ours else "INFO", f"{name(e['who'], e['kind'])} STUNNED{by} at ({e['x']}, {e['z']})"))
             elif k == "door":
                 what = "was destroyed" if e["gone"] else "opened" if e["open"] else "closed"
                 door = things.get(e["target"], " door").strip()
                 if e["who"]:
                     out.append((t, "DEBUG", f"{door} {what} by {name(e['who'])}"))
                 else:
-                    out.append((t, "INFO" if e["near"] else "WARN", f"{door} {what}" + ("" if e["near"] else " BY SOMEONE ELSE") + f" ({e['x']}, {e['z']})"))
+                    out.append((t, "INFO" if e["near"] else "WARN", f"{door} {what}" + ("" if e["near"] else " BY SOMEONE ELSE")))
             elif k == "boom":
                 ours = e["kind"] == 0
                 miss = ours and e.get("off", 0) > 1.5
                 close = e["far"] < 3 and not re.search("Smoke|Flash", e["gun"])  # 这两种不伤自己人
-                out.append((t, "WARN" if miss or close else "INFO" if ours else "WARN", f"{e['gun']}" + (f" from {name(e['who'], e['kind'])}" if e["who"] else "") + f" went off in {where(e['x'], e['z'])} ({e['x']}, {e['z']})"
+                out.append((t, "WARN" if miss or close else "INFO" if ours else "WARN", f"{e['gun']}" + (f" from {name(e['who'], e['kind'])}" if e["who"] else "") + f" went off at ({e['x']}, {e['z']})"
                             + (f", {e['off']:.1f}m OFF TARGET (blocked or bounced)" if miss else "") + (f", only {e['far']:.1f}m from {name(e['near'])}" if close else "")))
             elif k == "clear":
                 out.append((t, "INFO" if e["kind"] != 1 else "DEBUG", f"{name(e['who'], e['kind'])} " + ("died while stunned" if e["down"] else "recovered") + f" after {e['took'] / 1000:.1f}s"))
@@ -885,7 +922,7 @@ class Squad:
             elif k == "cut":
                 out.append((t, "WARN", f"{name(e['who'])} CUT SHORT: {act(e)} after {e['took'] / 1000:.1f}s" + (f", {e['left'] / 1000:.1f}s short" if e["left"] else "")))
             elif k == "stuck":
-                out.append((t, "WARN", f"{name(e['who'])} STUCK 3s in {where(e['x'], e['z'])} ({e['x']}, {e['z']})" + (f", next up: {act(e)}" if e["act"] else "") + f", {e['left']} path nodes left"))
+                out.append((t, "WARN", f"{name(e['who'])} STUCK 3s at ({e['x']}, {e['z']})" + (f", next up: {act(e)}" if e["act"] else "") + f", {e['left']} path nodes left"))
         floor = LEVELS.index(level.upper())
         return "\n".join(f"{t / 1000:5.1f}s {lv:5} {text}" for t, lv, text in out if LEVELS.index(lv) >= floor)
 
@@ -1101,8 +1138,8 @@ squad.py enter 1 [Support Assault ...]    enter mission 1 and deploy, stops at 0
 squad.py prep 1    stop at deployment: lineup, then pick NAME[@spot] ..., shelf NAME [slot], equip NAME slot ITEM, deploy
 squad.py unlock NAME slot ITEM | upgrade NAME [UPGRADE] | doctrine [NODE | reset]    at deployment: spend stars, battle honors, doctrine points
 squad.py info ITEM    what an item, doctrine node or upgrade does
-squad.py map | report | log [DEBUG|INFO|WARN|ERROR] | gear | spot door3 | cover room2 from door3
-squad.py say "1: to door3 left, kick" ["2: ..."] | code A | pause | resume | restart
+squad.py map | report | log [DEBUG|INFO|WARN|ERROR] | gear | spot 3 -7 | cover 3 -7 from 5 -2 | chart FILE.png
+squad.py say "1: to 3 -7 left, kick" ["2: ..."] | code A | pause | resume | restart
 squad.py camera auto | off | 2"""
 
 
@@ -1136,12 +1173,14 @@ def main(a):
         Game("lead").ask(what)
     elif what == "code":
         Game("lead").code(rest[0].upper())
-    elif what in ("map", "report", "log", "gear", "spot", "cover", "say", "camera"):
+    elif what in ("map", "report", "log", "gear", "spot", "cover", "chart", "say", "camera"):
         q = Squad()
         if what == "say":
             print("\n".join(f"{n}: {r}" for n, r in q.say("\n".join(rest)).items()))
         elif what == "camera":
             q.game.ask("camera", {"auto": "on", "off": "off"}.get(rest[0]) or q.people[int(rest[0])])
+        elif what == "chart":
+            q.chart().save(rest[0])
         elif what == "cover":
             where, toward = " ".join(rest).split(" from ")
             print(q.cover(where, toward))

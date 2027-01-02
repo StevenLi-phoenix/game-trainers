@@ -3,12 +3,12 @@
 给每个队员单独下令，不经过鼠标、镜头和选中状态。几个控制者可以同时连进同一局，各管各的人，不用暂停。控制者可以是脚本、训练出来的策略，也可以是大模型（[怎么让大模型打](#让大模型打)）。
 
 ```text
-1: to door3 left, kick, flash, enter NE, face door5
-2: to door3 right, wait clear, enter center
+1: to 3.1 -7 left, kick on A, flash, enter right, face 8 -4
+2: to 3.1 -7 right, wait A, enter left
 5: run, to -20 21, loud, face 49 -3
 ```
 
-- 走位、避墙、贴门、挑破门工具由程序和游戏自己算；也可以自己画路线，逐段指定朝哪边走。
+- 地方都用地图坐标说，点在门、窗、人身上就是指它。路线可以自己一点一点画，逐段指定朝哪边；也可以让程序画，贴墙走、绕开门窗正面。
 - 玩家能点的都能用一行命令下：开门和爆破、投掷、压制、架枪、换弹、蹲伏、静默、口令、人质和拆弹、狙击手。
 - 队员的反应和手动操作一样：手动玩时换弹会打断瞄准，这里也会，并在回执里说明。
 - 战报记录谁在哪受伤、被谁打中、闪光弹闪到谁、哪扇门被别人打开、动作为什么没做成、为什么输。
@@ -29,8 +29,9 @@ python game.py start --place 0,0,1280,720    # 开游戏并装插件，第一次
 python squad.py missions                     # 关卡列表、星数、哪些包锁着
 python squad.py skip-tutorials               # 可选：把三个教学关记成三星完成（只改存档副本）
 python squad.py enter 2                      # 进第 2 号关卡，用上次的队伍，停在 0 秒
-python squad.py map                          # 门、窗、房间的编号
-python squad.py say "1: to door2 left" "2: to door2 right"
+python squad.py map                          # 门、窗的坐标
+python squad.py chart map.png                # 带坐标刻度的整张地图
+python squad.py say "1: to 3.1 -7 left" "2: to 3.1 -7 right"
 python squad.py resume
 python squad.py report                       # 眼前的情况
 python squad.py log                          # 从开局到现在的战报
@@ -48,7 +49,7 @@ from squad import Squad
 
 red = Squad("red", [1, 4])       # 1、4 号只听这条连接的，断开自动放手
 blue = Squad("blue", [2, 3])     # 另一个进程里开也一样
-red.say("1: to door2 left\n4: to door2 right, kick, flash")
+red.say("1: to 3.1 -7 left\n4: to 3.1 -7 right, kick, flash")
 for state in blue.watch():       # 每帧一份
     ...
 ```

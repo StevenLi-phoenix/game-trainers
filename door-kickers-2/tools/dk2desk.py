@@ -17,7 +17,7 @@ import client  # noqa: E402
 import squad  # noqa: E402
 
 NO_MOUSE = ("click", "rat", "dclick", "drag", "rdrag", "hover", "key", "hold", "wheel", "mouse")
-COMMANDS = ("missions", "enter", "prep", "pick", "shelf", "equip", "unlock", "upgrade", "doctrine", "info", "deploy", "layout", "report", "log", "gear", "spot", "cover",
+COMMANDS = ("missions", "enter", "prep", "pick", "shelf", "equip", "unlock", "upgrade", "doctrine", "info", "deploy", "layout", "report", "log", "gear", "spot", "cover", "chart",
             "say", "watch", "code", "resume", "restart", "camera", "steps") + NO_MOUSE
 LINE = re.compile(r"(?i)\s*\+?\s*(all|\d[\d,\s]*|sniper|hostage\s*\d+)\s*:")
 
@@ -26,9 +26,9 @@ _g = globals().get("_g")
 _q = globals().get("_q")
 _seen = globals().get("_seen")
 _plan = globals().get("_plan") or {}  # 队员号 → 这一局 0 秒时排了几步动作
-_went = globals().get("_went") or {}  # 队员号 → 他的计划去到或往里投掷的房间
 _broken = globals().get("_broken") or {}  # 队员号 → 他那行是怎么没成的
 GOES = re.compile(r"(to|enter|path|vault|climb|flash|frag|stinger|smoke|molotov|grenade|rocket|suppress)\b")
+_stood = globals().get("_stood", {})
 _shot = globals().get("_shot")
 PER_MAN = 3  # 放行门槛：平均每个活人这么多步，挡掉走一步试一步的小计划
 # 只改状态、朝向的步子不算动作
@@ -38,10 +38,12 @@ STANCE = set("run walk crouch stand silent loud sync unsync cautious bold look f
 def _fresh():
     """live 里的代码改过就换上新的。"""
     global _g, _q, _seen
-    now = tuple((LIVE / f).stat().st_mtime_ns for f in ("squad.py", "client.py"))
+    now = tuple((LIVE / f).stat().st_mtime_ns for f in ("squad.py", "client.py", "chart.py"))
     if _seen and now != _seen:
         _drop()
         importlib.reload(client)
+        if "chart" in sys.modules:
+            importlib.reload(sys.modules["chart"])
         importlib.reload(squad)
     _seen = now
 
@@ -82,7 +84,7 @@ def _drop():
 
 def _enter(rest, go):
     _forget()
-    _plan.clear(), _went.clear(), _broken.clear()
+    _plan.clear(), _broken.clear()
     g = squad.enter("llm-enter", int(rest[0]), rest[1:], go=go)
     g.close()
     if not go:
@@ -91,21 +93,12 @@ def _enter(rest, go):
     return "\n".join([q.plan.table(), q.report(), "GEAR:", q.gear(), "Time is stopped at 0 s. Give orders, then watch()."])
 
 
-def _reach(step, plan):
-    """这一步把人或投掷物送进哪些房间；只是朝那边看不算。"""
-    step = re.split(r"\bfacing\b|\bon [a-d]\b", step.lower())[0].strip()
-    if not GOES.match(step):
-        return set()
-    nums = [float(v) for v in re.findall(r"(?<![a-z\d.])-?\d+(?:\.\d+)?", step)]
-    return {int(v) for v in re.findall(r"\broom(\d+)", step)} | {plan.room_at(x, z) for x, z in zip(nums[::2], nums[1::2])}
-
-
 def _late_ok(text):
     """放行后还收不收：只收对眼前目标的动作（看见了才下得了，没法提前排）。"""
     lines = [l for l in text.splitlines() if l.strip()]
     def ok(line):
         m = re.match(r"(?i)\s*\+?\s*(all|\d[\d,\s]*?)\s*:\s*(.+)", line)
-        return bool(m) and all(re.fullmatch(r"(?i)((arrest|secure)(\s+\d+)?|extract)", t.strip()) for t in re.split(r"[,;]", m[2]) if t.strip())
+        return bool(m) and all(re.fullmatch(r"(?i)((arrest|secure)(\s+\d+)?|extract|fire|detonate)", t.strip()) for t in re.split(r"[,;]", m[2]) if t.strip())
     return bool(lines) and all(map(ok, lines))
 
 
@@ -119,16 +112,14 @@ def _count(text, q, s, done):
         who = [n for n, i in q.people.items() if i in alive] if m[2].lower() == "all" else [int(n) for n in re.findall(r"\d+", m[2])]
         whole = [t.strip() for t in re.split(r"[,;]", m[3]) if t.strip()]
         steps = [t.split()[0].lower() for t in whole]
-        count = sum(t not in STANCE for t in steps)
+        count = sum(max(1, len(re.findall(r"-?\d+(?:\.\d+)?", re.split(r"\bfacing\b", t)[0])) // 2) if t.lower().startswith("path") else t.split()[0].lower() not in STANCE for t in whole)  # 自己画的线，一个点算一步
         for n in who:
             bad = n in q.failed  # 写错的命令整条作废，人原地不动
             real = 0 if bad else count
-            rooms = set() if bad else set().union(*(_reach(t, q.plan) for t in whole))
             if bad or "stop" in steps:
-                _plan[n], _went[n] = real, rooms
+                _plan[n] = real
             elif real:
                 _plan[n] = real + (_plan.get(n, 0) if m[1] else 0)
-                _went[n] = rooms | (_went.get(n, set()) if m[1] else set())
 
 
 def _too_small(s):
@@ -142,11 +133,11 @@ def _too_small(s):
     got = {n: _plan.get(n, 0) for n in people}
     idle, total, need = [n for n, c in got.items() if not c], sum(got.values()), PER_MAN * len(people)
     q = _squad()
-    covered = set().union(*(_went.get(n, set()) for n in people), {q.plan.room_at(m["x"], m["z"]) for m in s["me"] if m["hp"] > 0})
+    covered = set().union(*(q.rooms.get(n, set()) for n in people), {q.plan.room_at(m["x"], m["z"]) for m in s["me"] if m["hp"] > 0})
     missing = sorted(q.plan.linked() & set(q.plan.rooms) - covered)
     if missing:
-        return ("error: the clock does not start, the plan leaves rooms out: " + " ".join(f"room{r}" for r in missing)
-                + ". Every room needs someone going in (to/enter roomN, or a point inside it) or something thrown into it; looking at it does not count")
+        return ("error: the clock does not start, the plan leaves rooms out, nobody goes in or throws anything in at: " + "  ".join("({:.1f},{:.1f})".format(*q.plan.spot(r)) for r in missing)
+                + ". Every walled-in space needs someone walking through it or something thrown into it; looking at it does not count")
     if not idle and total >= need:
         return ""
     return (f"error: plan too small, the clock does not start. Queued action steps per trooper: {got}, total {total}, need at least {need} and at least 1 each"
@@ -155,6 +146,23 @@ def _too_small(s):
 
 def _busy(s):
     return {m["id"] for m in s["me"] if m["hp"] > 0 and (m["left"] > 1 or any(a[1] == m["id"] and a[2] not in (4, 5, 6) for a in s["acts"]))}
+
+
+def _ready(s):
+    """哪些口令的人都到齐了：轮到的就是这个口令，人也站定满 1 秒、手上没别的事。喊不喊、什么时候喊由模型自己定。"""
+    head, asked = {}, {}
+    for a in sorted((a for a in s["acts"] if a[2] not in (4, 5, 6)), key=lambda a: a[4]):
+        head.setdefault(a[1], a)
+        if 1 <= a[6] <= 4:
+            asked.setdefault("ABCD"[a[6] - 1], set()).add(a[1])
+    still, alive = set(), {m["id"] for m in s["me"] if m["hp"] > 0}
+    for m in s["me"]:
+        x, z, t = _stood.get(m["id"], (1e9, 0, 0))
+        if abs(m["x"] - x) + abs(m["z"] - z) > 0.05 or s["t"] < t or m["doing"] in squad.DOING and m["doing"] != 36:
+            _stood[m["id"]] = m["x"], m["z"], s["t"]
+        elif s["t"] - t >= 1000:
+            still.add(m["id"])
+    return {c: who & alive for c, who in asked.items() if who & alive and all(i in still and "ABCD"[head[i][6] - 1:head[i][6]] == c for i in who & alive)}
 
 
 def _watch(rest):
@@ -167,7 +175,7 @@ def _watch(rest):
         return q.report(s)
     first = last = s["story"]
     known = {p["id"] for p in s["seen"] if p["kind"] == 1}
-    busy = _busy(s)
+    busy, told = _busy(s), set(_ready(s))
     if s["paused"]:
         if why_not := _too_small(s):
             return why_not
@@ -190,6 +198,10 @@ def _watch(rest):
                     why = "something happened"
                     break
                 last = s["story"]
+            if new := set(_ready(s)) - told:
+                ids = {i: n for n, i in q.people.items()}
+                why = "; ".join(f"everybody waiting for code {c} is in position: " + " ".join(f"#{ids[i]}" for i in sorted(_ready(s)[c])) for c in sorted(new))
+                break
             if busy and not _busy(s):
                 why = "everyone finished his orders"
                 break
@@ -239,7 +251,7 @@ def _say(rest):
     if late and not _late_ok(text):  # 整套路线要在 0 秒时排完；全做完了才能再排一套
         s = q.game.state()
         if not _done(s):
-            return "error: the queued orders are still running; a new plan is accepted once every living trooper has finished all of them. Until then only code(), watch(), restart(), and lines made of arrest [id] / secure [id] / extract"
+            return "error: the queued orders are still running; a new plan is accepted once every living trooper has finished all of them. Until then only code(), watch(), restart(), and lines made of arrest [id] / secure [id] / extract / fire / detonate"
         if why_not := _thin(text, s):
             return why_not
     done = q.say(text)
@@ -283,7 +295,7 @@ def _do(cmd, rest):
         return squad.doctrine(_game(), " ".join(rest) or None)
     if cmd == "deploy":
         _forget()
-        _plan.clear(), _went.clear(), _broken.clear()
+        _plan.clear(), _broken.clear()
         squad.begin(_game())
         return "deployed, time is stopped at 0 s\n" + _squad().report()
     if cmd == "pause":
@@ -297,7 +309,7 @@ def _do(cmd, rest):
         _game().ask("restart")
         _forget()
         time.sleep(1.5)
-        _plan.clear(), _went.clear(), _broken.clear()
+        _plan.clear(), _broken.clear()
         squad.begin(_game())  # 重开后停在部署界面，不部署时钟不会走
         return "restarted, time is stopped at 0 s, no orders are left\n" + _squad().report()
     if cmd == "code":
@@ -321,6 +333,12 @@ def _do(cmd, rest):
     if cmd == "cover":
         where, toward = " ".join(rest).split(" from ")
         return q.cover(where, toward)
+    if cmd == "chart":
+        img = sys.modules.get("img")
+        if not img:
+            return "error: no place to show a picture here"
+        img.show(img.Img(q.chart()))
+        return "the map is attached to your next message: x z grid, orange doors (red x = locked), blue windows, troopers, people in sight, the routes you ordered"
     if cmd == "camera":
         q.game.ask("camera", {"auto": "on", "off": "off"}.get(rest[0]) or q.people[int(rest[0])])
         return "camera " + rest[0]
@@ -335,14 +353,15 @@ def _start_shot(grab):
         return ""
     try:
         time.sleep(0.5)  # 等地图画出来
-        picture = img.Img(grab())
+        picture, chart = img.Img(grab()), img.Img(_squad().chart())
         if snap:
             snap.flash("dk2")
-        if _shot in img.queue:
-            img.queue.remove(_shot)
-        img.show(picture)
-        _shot = picture
-        return "\nA screenshot of this start is attached to your next message."
+        for old in _shot if isinstance(_shot, tuple) else ():
+            if old in img.queue:
+                img.queue.remove(old)
+        img.show(chart), img.show(picture)
+        _shot = chart, picture
+        return "\nThe whole map with its x z grid and a screenshot of this start are attached to your next message."
     except Exception as e:
         return f"\n(no start screenshot: {e})"
 
