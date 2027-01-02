@@ -854,8 +854,8 @@ class Squad:
         if not room:
             return set()
         between = [(d["x"], d["z"]) for g in (self.plan.doors, self.plan.windows) for d in g.values()
-                   if room in d["rooms"] and (chart._from_line((d["x"], d["z"]), at, to) < 0.6 or math.dist(at, (d["x"], d["z"])) < 1.5)]  # 贴在门边斜着看进去也算
-        return {room} if any(self._sees(at, [to, *between])) else set()
+                   if room in d["rooms"] and chart._from_line((d["x"], d["z"]), at, to) < 0.6]
+        return {room} if any(math.dist(at, d) < 1.5 for d in between) or any(self._sees(at, [to, *between])) else set()  # 贴在门边斜着穿过门口也算
 
     def _sees(self, at, targets):
         """从 at 看得见哪些目标（门关着也算挡住）；目标是门窗时看它朝自己这一侧。"""
