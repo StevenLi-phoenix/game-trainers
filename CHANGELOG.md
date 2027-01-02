@@ -31,6 +31,10 @@
 - 破门而入 2：`game.py start --new` 从空档开始；`squad.py missions` 列出关卡、星数和锁着的任务包。
 - 破门而入 2：`squad.py skip-tutorials` 把教学关记成已完成。
 
+### Removed
+
+- 破门而入 2：插件不再自动齐射、装好炸药自动引爆（玩家做不到）；`fire`、`plant`、`detonate` 照旧。
+
 ### Fixed
 
 - 破门而入 2：大模型重开关卡后停在部署界面、放行无效；现在重开后直接部署好。

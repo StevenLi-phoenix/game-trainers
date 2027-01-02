@@ -1093,7 +1093,6 @@ static bool urgent;
 static int made_;  // 这条命令下了几个动作
 static int spot_ = -1;  // 动作要加在路线的哪个点上，-1 是终点
 static int code_;  // 这一步要等的口令，写在步骤前面的 @A
-static std::set<unsigned> blasters;  // 这些人的炸药一装好就引爆
 static void act(void* h, int type, unsigned target, V3 dir, V3 v1, V3 v2, int slot, int gocode) {
     void* w = *G.potential;
     Act keep = at<Act>(w, F.action), a;
@@ -1265,9 +1264,7 @@ static string order(void* h, bool fresh, const string& text) {  // text：用 ; 
             if (kind(e) == *G.tAction && at<Act>(e, F.action).owner == at<unsigned>(h, F.id)) G.wpdelete(e);
         if (n > 0 && i < n - 1) G.cut(h, i, p.x, p.z, false);
     }
-    if (fresh) blasters.erase(at<unsigned>(h, F.id));
     if (fresh) cutters.insert(at<unsigned>(h, F.id));
-    bool blast = false;
     std::set<unsigned> broken;  // 已经安排过怎么开的门
     bool will[5];  // 做完前面的动作以后，几个开关会是什么样
     for (int i = 0; i < 5; i++) will[i] = at<bool>(h, *MODES[i].at);
@@ -1290,7 +1287,7 @@ static string order(void* h, bool fresh, const string& text) {  // text：用 ; 
             code_ = verb == "@clear" ? 5 : verb.size() == 2 && verb[1] >= 'A' && verb[1] <= 'D' ? verb[1] - 'A' + 1 : 0;
             if (!code_ || !(in >> verb)) return "@ needs A, B, C, D or clear, then a step";
         }
-        if (!urgent && verb != "go" && verb != "line" && verb != "blast" && verb != "hold" && verb != "drop" && verb != "detonate" && text.find(';') != string::npos) nudge(h);
+        if (!urgent && verb != "go" && verb != "line" && verb != "hold" && verb != "drop" && verb != "detonate" && text.find(';') != string::npos) nudge(h);
         if (verb == "go" || verb == "line") {
             vector<V2> pts;
             V2 p;
@@ -1355,13 +1352,12 @@ static string order(void* h, bool fresh, const string& text) {  // text：用 ; 
             if (k == *G.tDoor) no = door_act(h, e, type, slot);
             else if (k == *G.tHuman) no = at<bool>(e, F.hidden) ? "cannot see him" : person_act(h, e, type);
             else if (type == 24 && !(slot = tool(h, e, 5))) no = "he has no charge that can blow it";
-            if (no.empty() && type == 24 && blast) blasters.insert(at<unsigned>(h, F.id));
             if (no.empty()) no = use(h, e, type, slot);
             if (!no.empty()) return no;
             broken.insert(target);
             if (will[0] && halts(type)) code_ = 0, act(h, 8, 0, {}, {}, {}, 0, 0);
-        } else if (verb == "blast") {  // 后面的炸药装好就炸；不写就留着等引爆
-            blast = true;
+        } else if (verb == "blast") {  // 装好自动引爆是玩家做不到的，去掉了
+            return "charges do not blow by themselves: plant it, then detonate when you choose to";
         } else if (verb == "detonate") {
             int n = 0;
             for (auto& [id, e] : all())
@@ -1528,29 +1524,8 @@ static string order_now(void* h, const string& text) {
     return r.empty() && aiming && !aims && made_ ? "ok this ended his aim, aim again" : r;
 }
 
-// 静默开火（游戏里按 F）：只放行点到名的人。armed 里的一组人全都瞄好时，同一帧一起放行
+// 静默开火（游戏里按 F）：只放行点到名的人
 static void fire(void* h) { G.event(h, 0x18, 0xF); }
-static vector<vector<unsigned>> armed;
-static void blast() {
-    for (auto& [id, e] : all()) {
-        if (kind(e) != *G.tAction) continue;
-        Act& a = at<Act>(e, F.action);
-        if (a.type == 25 && !a.gocode && blasters.erase(a.owner)) G.event(e, 0x16, 0xF), say("%u 引爆", a.owner);
-    }
-}
-static void volley() {
-    for (size_t i = 0; i < armed.size();) {
-        vector<unsigned> live;
-        bool all_ready = true;
-        for (unsigned id : armed[i])
-            if (void* h = human(id); h && mine(h)) live.push_back(id), all_ready = all_ready && ready(h);
-        if (live.empty() || all_ready) {
-            for (unsigned id : live) fire(human(id));
-            if (!live.empty()) say("齐射 %d 人", (int)live.size());
-            armed.erase(armed.begin() + i);
-        } else i++;
-    }
-}
 
 // ---------- 控制者 ----------
 struct Peer { SOCKET s; string in, out, name; int every = 0; };
@@ -1666,7 +1641,7 @@ static void handle(Peer* p, const string& line) {
         G.gocode(c, g[0] - 'A' + 1);
         return answer(p, tag, "");
     }
-    if (verb == "fire" || verb == "volley") {  // fire 编号…：已经瞄好的马上开火；volley 编号…：等这些人都瞄好再一起开火
+    if (verb == "fire") {  // fire 编号…：已经瞄好的马上开火
         vector<unsigned> who;
         unsigned i;
         while (in >> i) {
@@ -1676,7 +1651,6 @@ static void handle(Peer* p, const string& line) {
             who.push_back(i);
         }
         if (who.empty()) return answer(p, tag, verb + " needs trooper ids");
-        if (verb == "volley") { armed.push_back(who); return answer(p, tag, ""); }
         int n = 0;
         for (unsigned i : who) if (ready(human(i))) fire(human(i)), n++;
         return answer(p, tag, n ? "" : "no silent trooper is aiming at an enemy", ",\"fired\":" + std::to_string(n));
@@ -1998,8 +1972,6 @@ static BOOL WINAPI my_Swap(HDC dc) {
     LONGLONG here = now();
     keep_eye(std::min(.1f, (float)(here - before) / freq));
     before = here;
-    if (!armed.empty()) running() ? volley() : armed.clear();
-    if (!blasters.empty()) running() ? blast() : blasters.clear();
     string snap;
     for (Peer* p : peers)
         if (p->every > 0 && frames % p->every == 0 && p->out.size() < 1 << 20) {
