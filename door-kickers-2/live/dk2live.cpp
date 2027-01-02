@@ -1658,7 +1658,10 @@ static void serve(int wait_us) {  // 收命令、当场执行、回话；没事�
         if (s != INVALID_SOCKET) {
             u_long on = 1;
             int one = 1;
-            if (peers.size() >= 32) closesocket(s);
+            if (peers.size() >= 32) {
+                say("连接满了（%d 个），拒掉新的：多半有控制者没断开", (int)peers.size());
+                closesocket(s);
+            }
             else {
                 ioctlsocket(s, FIONBIO, &on);
                 setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (char*)&one, sizeof one);

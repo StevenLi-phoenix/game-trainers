@@ -796,23 +796,27 @@ def enter(name, index, team=(), go=True):
     """进一关并部署；go=False 停在部署界面，先选人、换装备，再调 begin()。team 是要带的兵种或名字，按位置顺序，如 ["Support", "Assault"]；没写到的位置用上次的人。
     返回时停在 0 秒，可以先下命令，resume() 开始。"""
     g = Game(name)
-    while g.state()["screen"] not in (3, 8):
-        time.sleep(0.3)
-    want = next((m["file"] for m in g.ask("missions")["missions"] if m["i"] == index), None)
-    g.ask("mission", index)
-    end = time.time() + 60
-    while True:  # 在关里换关时，画面号一直是 8：等地图真的换成要进的那张
-        time.sleep(0.5)
-        try:
-            if g.state()["screen"] == 8 and g.ask("map")["file"] == want:
-                break
-        except Refused:
-            pass  # 还在载入
-        if time.time() > end:
-            raise Refused(f"mission {index} did not load within 60 s")
-    if team:
-        pick(g, team)
-    return begin(g) if go else g
+    try:
+        while g.state()["screen"] not in (3, 8):
+            time.sleep(0.3)
+        want = next((m["file"] for m in g.ask("missions")["missions"] if m["i"] == index), None)
+        g.ask("mission", index)
+        end = time.time() + 60
+        while True:  # 在关里换关时，画面号一直是 8：等地图真的换成要进的那张
+            time.sleep(0.5)
+            try:
+                if g.state()["screen"] == 8 and g.ask("map")["file"] == want:
+                    break
+            except Refused:
+                pass  # 还在载入
+            if time.time() > end:
+                raise Refused(f"mission {index} did not load within 60 s")
+        if team:
+            pick(g, team)
+        return begin(g) if go else g
+    except Exception:
+        g.close()  # 没进成（锁着、超时）也要还掉连接
+        raise
 
 
 def stars():

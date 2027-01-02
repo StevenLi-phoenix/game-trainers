@@ -32,9 +32,9 @@ def _fresh():
     global _g, _q, _seen
     now = tuple((LIVE / f).stat().st_mtime_ns for f in ("squad.py", "client.py"))
     if _seen and now != _seen:
+        _drop()
         importlib.reload(client)
         importlib.reload(squad)
-        _g = _q = None
     _seen = now
 
 
@@ -60,14 +60,22 @@ def _squad():
 def _forget():
     global _q
     if _q is not None:
-        _q.game.sock.close()
+        _q.game.close()
         _q = None
+
+
+def _drop():
+    global _g
+    _forget()
+    if _g is not None:
+        _g.close()
+        _g = None
 
 
 def _enter(rest, go):
     _forget()
     g = squad.enter("llm-enter", int(rest[0]), rest[1:], go=go)
-    g.sock.close()
+    g.close()
     if not go:
         return squad.lineup(_game())
     q = _squad()
@@ -209,7 +217,7 @@ def _run(cmd, rest, flash):
     except client.Refused as e:
         return f"error: {e}"
     except ConnectionError as e:
-        _g = _q = None
+        _drop()
         return f"error: {e}"
     except (ValueError, KeyError, IndexError, OSError) as e:
         if isinstance(e, KeyError):

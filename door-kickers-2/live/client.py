@@ -35,6 +35,14 @@ class Game:
         for i in self.mine:
             self._send("claim", i)
 
+    def close(self):
+        """真正断开。读线程握着 makefile，只调套接字的 close() 连接不会断，会一直占着插件的名额（上限 32）。"""
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        self.sock.close()
+
     def _back(self, lost):
         """插件热重载时连接会断一下：重连，再接着来。"""
         with self.again:
