@@ -17,6 +17,7 @@ from pathlib import Path
 import chart
 from client import Game, Refused
 import gearinfo
+import watchmap
 
 STEPS = """One line per trooper: "1: step, step, ..."  ("1,3: ...", "all: ...", "+1: ..." appends to the current path)
 Everything is a point on the map: x z in metres, read off the grid of chart(). There are no door or room names.
@@ -48,6 +49,7 @@ THROW, SHOOT
   reload, primary, secondary
   fire     silent troopers on target fire now
 LOOK
+  coverage()  coverage("A")  coverage("end")     (a function, not a step) picture of what the squad watches right now, when they wait for a code, or after all orders
   look AIMPOINT     turn the gun there once
   face AIMPOINT     keep aiming at that exact point while moving. Put it where the enemy will show up, at his distance, not just in his direction:
       on a point too close the gun swings off as he walks, and he has to turn before he can fire
@@ -305,6 +307,7 @@ class Squad:
     def __init__(self, name="lead", mine=None):
         """mine 是归我管的队员号（1 起）；不写就是全部，也不独占。"""
         self.game, self.mine, self.hints, self.lines, self.rooms = Game(name), mine, {}, {}, {}
+        self.plans = {}  # 队员号 → 排指令时的位置朝向和指令本身，推某一刻的警戒范围用
         self.load()
         if mine:
             self.game.claim(*(self.people[n] for n in mine))
@@ -366,12 +369,15 @@ class Squad:
                 try:
                     i = self.people[n]
                     if not m[1] and steps and all(t.lower() in MODE or re.match(r"(?i)(look|strafe|face|drop)\b", t) for t in steps):
-                        out[n] = self.game.now(i, self._steps(n, state[i], steps, False, now=True)) or "ok"
+                        orders = self._steps(n, state[i], steps, False, now=True)
+                        out[n] = self.game.now(i, orders) or "ok"
+                        self._keep(n, state[i], orders, now=True)
                         continue
                     self.at_step, self.marks, orders = steps[0] if steps else "", ([], []), ""
                     orders = self._steps(n, state[i], steps, bool(m[1]), taken)
                     out[n] = self.game.order(i, orders, add=bool(m[1])) or "ok"
                     self.lines[n] = (self.lines.get(n, []) if m[1] else []) + self.line
+                    self._keep(n, state[i], orders, add=bool(m[1]))
                     self.rooms[n] = (self.rooms.get(n, set()) if m[1] else set()) | self.visits
                 except KeyError as e:
                     out[n] = f"no trooper {e.args[0]}"
@@ -408,6 +414,43 @@ class Squad:
         if what.startswith("watch") and len(n) == 2:
             return self.game.ask("sniper", "watch", *n)
         raise ValueError("the sniper can be told: fire, aim 212, watch x z")
+
+    def _keep(self, n, me, orders, add=False, now=False):
+        pieces = [p.strip() for p in orders.split(";") if p.strip()]
+        if n not in self.plans or not (add or now):
+            self.plans[n] = {"at": (me["x"], me["z"]), "aim": tuple(me["face"]), "pieces": []}
+        kept = self.plans[n]["pieces"]
+        self.plans[n]["pieces"] = pieces + kept if now else kept + pieces  # 当场做的插在最前面
+
+    def coverage(self, when="now", draw=True):
+        """某一刻全队的警戒范围。when：now；口令 A–D（到位等着那一刻）；end（排的全走完）。返回 (文字, 图或 None)。"""
+        s, when = self.game.state(), str(when)
+        alive = {m["id"]: m for m in s["me"] if m["hp"] > 0}
+        who = {i: n for n, i in self.people.items() if i in alive}
+        if when.lower() == "now":
+            spots = {n: ((alive[i]["x"], alive[i]["z"]), tuple(alive[i]["face"])) for i, n in who.items()}
+        else:
+            key = "end" if when.lower() == "end" else when.upper()
+            route = lambda a, b: [tuple(p) for p in self.game.ask("route", *a, *b)["route"]]
+            openings = {g["id"]: (g["x"], g["z"]) for g in [*self.plan.doors.values(), *self.plan.windows.values()]}
+            times = watchmap.moments({n: p for n, p in self.plans.items() if self.people.get(n) in alive}, route, openings)
+            if key not in times:
+                raise ValueError(f"no such moment in the orders: {when}. There is: now" + "".join(f", {t}" for t in sorted(times)))
+            spots = times[key]
+        shown = {}
+        for n, (pos, aim) in spots.items():
+            i = self.people[n]
+            there = () if when.lower() == "now" else ("%.2f" % pos[0], "%.2f" % pos[1], "%.3f" % aim[0], "%.3f" % aim[1])
+            shown[n] = pos, aim, alive[i]["fov"][0], [tuple(p) for p in self.game.ask("view", i, *there)["area"]]
+        title = {"now": "right now", "end": "when all orders are done"}.get(when.lower(), f"when they wait for code {when.upper()}")
+        text = f"COVERAGE {title} (closed doors block the view, as on screen):\n" + watchmap.report(self.plan, shown, s["seen"])
+        if missing := sorted(set(who.values()) - set(shown)):
+            text += "\nnot counted, no " + ("orders" if when.lower() == "end" else "wait for this code") + " so their position then is unknown: " + " ".join(f"#{n}" for n in missing)
+        if not draw:
+            return text, None
+        me = [{"id": self.people[n], "x": p[0], "z": p[1], "face": aim, "hp": 1} for n, (p, aim, _, _) in shown.items()]
+        cones = [(n, poly) for n, (_, _, _, poly) in shown.items() if len(poly) > 2]
+        return text, chart.picture(self.plan, {**s, "me": me}, self.people, sorted(self.lines.items()), cones=cones)
 
     def _broke(self, why, add):
         """一步没成：说清是写的哪一步、这一行还剩什么。"""
@@ -1152,6 +1195,7 @@ squad.py enter 1 [Support Assault ...]    enter mission 1 and deploy, stops at 0
 squad.py prep 1    stop at deployment: lineup, then pick NAME[@spot] ..., shelf NAME [slot], equip NAME slot ITEM, deploy
 squad.py unlock NAME slot ITEM | upgrade NAME [UPGRADE] | doctrine [NODE | reset]    at deployment: spend stars, battle honors, doctrine points
 squad.py info ITEM    what an item, doctrine node or upgrade does
+squad.py coverage [now] [map.png]    what the squad watches right now
 squad.py map | report | log [DEBUG|INFO|WARN|ERROR] | gear | spot 3 -7 | cover 3 -7 from 5 -2 | chart FILE.png
 squad.py say "1: to 3 -7 left, kick" ["2: ..."] | code A | pause | resume | restart
 squad.py camera auto | off | 2"""
@@ -1183,6 +1227,12 @@ def main(a):
         print(missions(Game("lead")))
     elif what == "skip-tutorials":
         print("recorded as won:", ", ".join(skip_tutorials(Game("lead"))) or "nothing new")
+    elif what == "coverage":
+        q = Squad()
+        text, picture = q.coverage(rest[0] if rest else "now", draw=len(rest) > 1)
+        if picture:
+            picture.save(rest[1])
+        print(text)
     elif what in ("pause", "resume", "restart"):
         Game("lead").ask(what)
     elif what == "code":

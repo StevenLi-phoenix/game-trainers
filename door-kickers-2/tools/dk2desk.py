@@ -17,7 +17,7 @@ import client  # noqa: E402
 import squad  # noqa: E402
 
 NO_MOUSE = ("click", "rat", "dclick", "drag", "rdrag", "hover", "key", "hold", "wheel", "mouse")
-COMMANDS = ("missions", "enter", "prep", "pick", "shelf", "equip", "unlock", "upgrade", "doctrine", "info", "deploy", "layout", "report", "log", "gear", "spot", "cover", "chart",
+COMMANDS = ("missions", "enter", "prep", "pick", "shelf", "equip", "unlock", "upgrade", "doctrine", "info", "deploy", "layout", "report", "log", "gear", "spot", "cover", "chart", "coverage",
             "say", "watch", "code", "resume", "restart", "camera", "steps") + NO_MOUSE
 LINE = re.compile(r"(?i)\s*\+?\s*(all|\d[\d,\s]*|sniper|hostage\s*\d+)\s*:")
 
@@ -38,12 +38,13 @@ STANCE = set("run walk crouch stand silent loud sync unsync cautious bold look f
 def _fresh():
     """live 里的代码改过就换上新的。"""
     global _g, _q, _seen
-    now = tuple((LIVE / f).stat().st_mtime_ns for f in ("squad.py", "client.py", "chart.py"))
+    now = tuple((LIVE / f).stat().st_mtime_ns for f in ("squad.py", "client.py", "chart.py", "watchmap.py"))
     if _seen and now != _seen:
         _drop()
         importlib.reload(client)
-        if "chart" in sys.modules:
-            importlib.reload(sys.modules["chart"])
+        for name in ("chart", "watchmap", "gearinfo"):
+            if name in sys.modules:
+                importlib.reload(sys.modules[name])
         importlib.reload(squad)
     _seen = now
 
@@ -333,6 +334,13 @@ def _do(cmd, rest):
     if cmd == "cover":
         where, toward = " ".join(rest).split(" from ")
         return q.cover(where, toward)
+    if cmd == "coverage":
+        img = sys.modules.get("img")
+        text, picture = q.coverage(rest[0] if rest else "now", draw=bool(img))
+        if img:
+            img.show(img.Img(picture))
+            text += "\nThe picture is attached to your next message: each trooper's colour is what he watches."
+        return text
     if cmd == "chart":
         img = sys.modules.get("img")
         if not img:
@@ -379,7 +387,7 @@ def _run(cmd, rest, flash):
     global _g, _q
     try:
         _fresh()
-        if flash and cmd in ("missions", "layout", "report", "log", "gear", "spot", "cover", "watch", "enter", "prep", "shelf", "upgrade", "doctrine"):
+        if flash and cmd in ("missions", "layout", "report", "log", "gear", "spot", "cover", "coverage", "watch", "enter", "prep", "shelf", "upgrade", "doctrine"):
             flash()
         return _do(cmd, [str(w) for w in rest])
     except client.Refused as e:

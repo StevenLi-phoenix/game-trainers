@@ -99,7 +99,7 @@ def _thin(pts, slack):
     return _thin(pts[:k + 1], slack)[:-1] + _thin(pts[k:], slack)
 
 
-def picture(plan, state=None, people=None, paths=(), width=1280):
+def picture(plan, state=None, people=None, paths=(), width=1280, cones=()):
     """整张地图，边上和网格是坐标（米）：橙色门，蓝色窗，带圈数字是队员。paths 是 (队员号, 折线)。"""
     from PIL import Image, ImageDraw, ImageFont
     cells = [plan.xz(i) for r in plan.linked() for i in plan.rooms.get(r, ())]
@@ -137,6 +137,15 @@ def picture(plan, state=None, people=None, paths=(), width=1280):
     for x, z in plan.rescue:
         a, b = at(x, z)
         d.ellipse([a - 8, b - 8, a + 8, b + 8], outline=(90, 230, 120), width=3)
+    inks = [(120, 240, 140), (255, 210, 90), (255, 130, 200), (120, 210, 255), (255, 150, 90), (200, 170, 255), (240, 240, 240), (150, 255, 230)]
+    if cones:  # 警戒范围：(队员号, 游戏给的可见多边形)，一人一个颜色
+        im = im.convert("RGBA")
+        for n, poly in cones:
+            tint = Image.new("RGBA", im.size, (0, 0, 0, 0))
+            ImageDraw.Draw(tint).polygon([at(*q) for q in poly], fill=(*inks[(n - 1) % 8], 80))
+            im = Image.alpha_composite(im, tint)
+        im = im.convert("RGB")
+        d = ImageDraw.Draw(im)
     for group, color in ((plan.windows, (88, 170, 235)), (plan.doors, (245, 170, 60))):
         for g in group.values():
             a, b = 0.5 * abs(g["nz"]), 0.5 * abs(g["nx"])
@@ -144,7 +153,6 @@ def picture(plan, state=None, people=None, paths=(), width=1280):
             if "locked" in str(g.get("what", "")):
                 d.text(at(g["x"], g["z"]), "x", font=font(max(13, int(k * 0.4))), fill=(200, 30, 30), anchor="mm")
     size = max(14, min(22, int(k * 0.45)))
-    inks = [(120, 240, 140), (255, 210, 90), (255, 130, 200), (120, 210, 255), (255, 150, 90), (200, 170, 255), (240, 240, 240), (150, 255, 230)]
     for n, line in paths:
         d.line([at(*p) for p in line], fill=inks[(n - 1) % 8], width=3, joint="curve")
     for p in (state or {}).get("seen", []):

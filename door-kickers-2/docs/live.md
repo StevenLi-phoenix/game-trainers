@@ -100,6 +100,7 @@ Other lines: "hostage 231: stay | leave"    "sniper: fire | aim 212 | watch x z"
 | `hostage`、`sniper` | 人质留下或离开、场外狙击手 |
 | `state`、`sub n`、`story` | 要一份状态；每 n 帧推送一份，0 是停；战报事件 |
 | `map`、`kit 编号`、`route x z x z`、`sight`、`cover`、`toss` | 地图和通行网格、装备、寻路、视线、掩体、能不能扔到（`toss` 带 `@门编号` 时按开门扔算，返回出手点） |
+| `view 编号 [x z dx dz]` | 他此刻看得见的范围（多边形）；带坐标和朝向时是站在那里会看见什么，和鼠标停在路线上的视野预览同一个函数 |
 | `missions`、`packs`、`mission n`、`barracks`、`assign`、`shelf`、`equip`、`deploy` | 关卡列表、任务包和解锁条件、进关（锁着的拒绝）、名单、选人、可换装备、换装备、部署 |
 | `unlock`、`upgrade`、`doctrine` | 部署时花星星解锁装备、花战功升队员、点小队学说，条件和游戏界面里的按钮一样 |
 | `records` | 让游戏重读存档副本里的成绩文件 `mapsaves.xml`（`squad.py skip-tutorials` 用） |

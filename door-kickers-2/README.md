@@ -31,6 +31,7 @@ python squad.py skip-tutorials               # 可选：把三个教学关记成
 python squad.py enter 2                      # 进第 2 号关卡，用上次的队伍，停在 0 秒
 python squad.py map                          # 门、窗的坐标
 python squad.py chart map.png                # 带坐标刻度的整张地图
+python squad.py coverage now cover.png       # 全队此刻的警戒范围；大模型里还能看口令时刻和走完时
 python squad.py say "1: to 3.1 -7 left" "2: to 3.1 -7 right"
 python squad.py resume
 python squad.py report                       # 眼前的情况

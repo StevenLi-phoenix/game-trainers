@@ -111,6 +111,7 @@ typedef int (*Stars)();
 typedef void (*Buy)(void* name, int stars);
 typedef int* (*RankOf)(void* library, void* unit, int xp);
 typedef int (*ListAdd)(void* list, void* name);
+typedef bool (*Cone)(void* unused, V3* at, V3* dir, float degrees, float distance, float eye, void* list, bool preview);
 
 static struct {
     StartEdit start; FinishEdit finish; DeleteFrom cut; AddTo add; Notify notify;
@@ -121,7 +122,7 @@ static struct {
     void **client, **server, **common, **gui, **potential;
     void **tHuman, **tDoor, **tWindow, **tAction, **tZone, **tWall, **tDrapes, **tBomb, **tShot, **tTarget, **tSwitch, **tMount, **tCharge, **tSniper;
     void* squads;
-    Stars stars; Buy buy; RankOf rank; ListAdd listadd; void** library; u8* campaigns;
+    Stars stars; Buy buy; RankOf rank; ListAdd listadd; void** library; u8* campaigns; Cone cone; void** fov;
 } G;
 
 static struct {
@@ -140,7 +141,7 @@ static struct {
     int snTarget, snHit, snCover, snAim, snReload, snData, snFrom;
     int bundles, bundleType, bundleUnlock, bundleMaps, bundleHidden, mapHash;
     int unlockCost, honors, squadUnit, learned, owned, stats, upgraded, classUpgrades, classLimit, units, unitName, unitTree, unitPoints, unitSize,
-        nodeName, nodeLevels, nodeRank, nodeParentCount, nodeParents, nodeSize, campaignSquad, campaignType, campaignDay;
+        nodeName, nodeLevels, nodeRank, nodeParentCount, nodeParents, nodeSize, campaignSquad, campaignType, campaignDay, coneSpec, coneNow;
 } F;
 
 static void load_game() {
@@ -207,6 +208,8 @@ static void load_game() {
     G.listadd = fn<ListAdd>("List<StaticString<48> >::Add");
     G.library = fn<void**>("g_pObjectLibrary");
     G.campaigns = fn<u8*>("g_campaignProgress");
+    G.cone = fn<Cone>("FieldOfView::Get");
+    G.fov = fn<void**>("g_pFOV");
     G.tWall = fn<void**>("Wall_Client::Type");
     G.tDrapes = fn<void**>("Drapes_Client::Type");
     G.tBomb = fn<void**>("Timebomb_Client::Type");
@@ -272,6 +275,7 @@ static void load_game() {
     O(nodeName, "ArmyOrg::DoctrineNodeRef.name"); O(nodeLevels, "ArmyOrg::DoctrineNodeRef.numLevels"); O(nodeRank, "ArmyOrg::DoctrineNodeRef.minSquadLevel");
     O(nodeParentCount, "ArmyOrg::DoctrineNodeRef.numParents"); O(nodeParents, "ArmyOrg::DoctrineNodeRef.parents"); O(nodeSize, "sizeof.ArmyOrg::DoctrineNodeRef");
     O(campaignSquad, "CampaignProgress.squadId"); O(campaignType, "CampaignProgress.type"); O(campaignDay, "CampaignProgress.day");
+    O(coneSpec, "Human_Client.m_fovParams"); O(coneNow, "Human_Client.m_fov");
     O(pfW, "Pathfinder.m_width"); O(pfH, "Pathfinder.m_height"); O(pfCells, "Pathfinder.m_cellFlags");
     if (num("sizeof.sActionWP") != sizeof(Act) || num("sActionWP.slot") != offsetof(Act, slot) || num("sActionWP.wpIndex") != offsetof(Act, index)) cfg_bad = true;
 }
@@ -656,6 +660,7 @@ static string snapshot() {
                 put(o, ",\"need\":%d,\"rest\":%d,\"cover\":%d,\"face\":[%.2f,%.2f]", need, left, G.cover(&here, &none, 0), face.x, face.z);  // 手上的活一共要多久、还剩多久，就是画面上转的那个圈
                 for (auto& m : MODES) put(o, ",\"%s\":%d", m.name, at<bool>(e, *m.at));
                 put(o, ",\"shells\":%d,\"ready\":%d", rounds(e, 1, true) + rounds(e, 5, true), ready(e));
+                put(o, ",\"fov\":[%.0f,%.0f]", at<float>(e, F.coneSpec), at<float>(e, F.coneSpec + 4));  // 视角（整个锥角，度）和看多远
             } else
                 put(o, ",\"down\":%d,\"gaveup\":%d,\"partly\":%d,\"slot\":%d,\"free\":%d,\"follow\":%u,\"vip\":%d", at<float>(e, F.hp) <= 0, at<bool>(e, F.surrendered), at<bool>(e, F.partly), at<int>(e, F.slot),
                     at<bool>(e, F.control), at<unsigned>(e, F.follow), at<bool>(at<void*>(e, F.tmpl), F.vip));
@@ -1728,6 +1733,23 @@ static void handle(Peer* p, const string& line) {
     void* h = human(id);
     if (!h || !mine(h)) return answer(p, tag, "no such trooper, or he is down");
     if (verb == "kit") return answer(p, tag, "", kit(h));
+    if (verb == "view") {  // view 编号：他此刻看得见的范围；view 编号 x z dx dz：站在那里朝那边会看见什么（和鼠标停在路线上的视野预览同一个函数）
+        static V2 points[16384];
+        struct { int cap; V2* data; int n; bool fixed; } list{16384, points, 0, true};
+        V3 from{0, 0, 0}, dir{0, 0, 0};
+        const V2* data = points;
+        int n = 0;
+        if (in >> from.x >> from.z >> dir.x >> dir.z) {
+            G.cone(*G.fov, &from, &dir, at<float>(h, F.coneSpec), at<float>(h, F.coneSpec + 4), at<float>(h, F.coneSpec + 8), &list, true);
+            n = list.n;
+        } else {
+            data = at<V2*>(h, F.coneNow + 8);
+            n = at<int>(h, F.coneNow + 0x10);
+        }
+        string s = ",\"area\":[";
+        for (int i = 0; i < n; i++) put(s, "%s[%.2f,%.2f]", i ? "," : "", data[i].x, data[i].z);
+        return answer(p, tag, "", s + "]");
+    }
     auto o = owners.find(id);
     if (o != owners.end() && o->second != p) return answer(p, tag, "he is under " + o->second->name + "'s command");
     if (verb == "claim") { owners[id] = p; return answer(p, tag, ""); }
