@@ -28,6 +28,7 @@ _seen = globals().get("_seen")
 _plan = globals().get("_plan") or {}  # 队员号 → 这一局 0 秒时排了几步动作
 _went = globals().get("_went") or {}  # 队员号 → 他的计划去到或往里投掷的房间
 GOES = re.compile(r"(to|enter|path|vault|climb|flash|frag|stinger|smoke|molotov|grenade|rocket|suppress)\b")
+_shot = globals().get("_shot")
 PER_MAN = 3  # 放行门槛：平均每个活人这么多步，挡掉走一步试一步的小计划
 # 只改状态、朝向的步子不算动作
 STANCE = set("run walk crouch stand silent loud sync unsync cautious bold look face strafe unlock reload primary secondary stop hold release wait drop disguise".split())
@@ -281,8 +282,30 @@ def _do(cmd, rest):
     return "error: unknown command"
 
 
+def _start_shot(grab):
+    """进关、重开后把开局画面直接送给模型。只在它的 Python 会话里有地方可送；同一次调用里只留最新的一张。"""
+    global _shot
+    img, snap = sys.modules.get("img"), sys.modules.get("snap")
+    if not img or not grab:
+        return ""
+    try:
+        time.sleep(0.5)  # 等地图画出来
+        picture = img.Img(grab())
+        if snap:
+            snap.flash("dk2")
+        if _shot in img.queue:
+            img.queue.remove(_shot)
+        img.show(picture)
+        _shot = picture
+        return "\nA screenshot of this start is attached to your next message."
+    except Exception as e:
+        return f"\n(no start screenshot: {e})"
+
+
 def run(cmd, rest, do=None, grab=None, flash=None, pointer=None):
     out = _run(cmd, rest, flash)
+    if cmd in ("enter", "deploy", "restart") and not out.startswith("error:"):
+        out += _start_shot(grab)
     if out.startswith("error:") and isinstance(sys.stdout, io.StringIO):  # 在模型的脚本里：没 print 也要让它看到
         raise RuntimeError(out)
     return out
