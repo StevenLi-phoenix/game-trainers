@@ -130,7 +130,7 @@ static struct {
     int id, name, tmpl, hp, pos, hidden, fwd, mn, mx;
     int owner, surrendered, suppressed, pinned, partly, aim, humanName, command, inv, invSize, slot,
         follow;
-    int editMode, path, points, current;
+    int editMode, path, points, current, maxPoints;
     int sprint, crouch, sync, silent, always, control, blocker;
     int slots, defaults, slotLink, slotMap, slotBody, cls, kit, supply, projectile, params;
     int tType, zoneType, eqName, eqType, qty, item;
@@ -249,7 +249,7 @@ static void load_game() {
     O(sprint, "Human_Client.m_sprinting"); O(crouch, "Human_Client.m_isCrouched"); O(sync, "Human_Client.m_isSyncingSpeed");
     O(silent, "Human_Client.m_roe.silent"); O(always, "Human_Client.m_roe.alwaysWait");
     O(control, "Human_Client.m_isControlable"); O(blocker, "Human_Client.m_losBlockerType");
-    O(editMode, "Human_Client.m_pathEditMode"); O(path, "Human_Client.m_path"); O(points, "Path.m_waypoints.m_vPoints");
+    O(editMode, "Human_Client.m_pathEditMode"); O(path, "Human_Client.m_path"); O(points, "Path.m_waypoints.m_vPoints"); O(maxPoints, "Path.m_maxPoints");
     O(current, "Path.m_waypoints.m_iCurrentIndex");
     O(tType, "Human_Template.type"); O(zoneType, "RescueZone_Template.zoneType");
     O(eqName, "Equipment_Template.name"); O(eqType, "Equipment_Template.type");
@@ -1265,6 +1265,7 @@ static string order(void* h, bool fresh, const string& text) {  // text：用 ; 
     if (fresh) {
         V3 p = at<V3>(h, F.pos);
         int n = npoints(h), i = at<int>(h, F.path + F.current);
+        if (n > at<int>(h, F.path + F.maxPoints) / 2) i = 0;  // 走过的点也占上限（约每米 15 个），满了就哪儿都走不到：从头清掉
         for (auto& [id, e] : all())  // 还没做的动作一起撤掉
             if (kind(e) == *G.tAction && at<Act>(e, F.action).owner == at<unsigned>(h, F.id)) G.wpdelete(e);
         if (n > 0 && i < n - 1) G.cut(h, i, p.x, p.z, false);
