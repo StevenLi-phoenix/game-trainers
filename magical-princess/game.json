@@ -1,0 +1,12 @@
+{
+  "id": "princess",
+  "name": "梦幻魔法公主",
+  "exe": "MagicalPrincess.exe",
+  "appid": 3562120,
+  "say_port": 47911,
+  "cursor": false,
+  "driver": "tools/driver.py",
+  "saves": [
+    "%USERPROFILE%\\AppData\\LocalLow\\Neotro Inc_\\MagicalPrincess"
+  ]
+}
