@@ -87,6 +87,15 @@ def _enter(rest, go):
     return "\n".join([q.plan.table(), q.report(), "GEAR:", q.gear(), "Time is stopped at 0 s. Give orders, then watch()."])
 
 
+def _late_ok(text):
+    """放行后还收不收：只收对眼前目标的动作（看见了才下得了，没法提前排）。"""
+    lines = [l for l in text.splitlines() if l.strip()]
+    def ok(line):
+        m = re.match(r"(?i)\s*\+?\s*(all|\d[\d,\s]*?)\s*:\s*(.+)", line)
+        return bool(m) and all(re.fullmatch(r"(?i)((arrest|secure)(\s+\d+)?|extract)", t.strip()) for t in re.split(r"[,;]", m[2]) if t.strip())
+    return bool(lines) and all(map(ok, lines))
+
+
 def _count(text, q, s, done):
     """记下 say() 排的步数：不带 + 的行换掉原来的路线，只有状态的行不动路线。"""
     alive = {m["id"] for m in s["me"] if m["hp"] > 0}
@@ -177,11 +186,13 @@ def _say(rest):
         else:
             lines += w.splitlines()
     q = _squad()
-    if q.game.state()["t"] > 0:  # 放行以后只能看和喊代号，整套路线要在 0 秒时排完
-        return "error: orders are only accepted before the clock starts. Queue the whole plan at 0 s (use +, on A/B codes); now only code(), watch(), restart()"
     text = "\n".join(lines)
+    late = q.game.state()["t"] > 0
+    if late and not _late_ok(text):  # 整套路线要在 0 秒时排完
+        return "error: orders are only accepted before the clock starts. Queue the whole plan at 0 s (use +, on A/B codes); now only code(), watch(), restart(), and lines made of arrest [id] / secure [id] / extract"
     done = q.say(text)
-    _count(text, q, q.game.state(), done)
+    if not late:
+        _count(text, q, q.game.state(), done)
     return "\n".join(f"{n}: {r}" for n, r in done.items()) or "nothing to do"
 
 
