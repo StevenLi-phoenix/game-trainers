@@ -5,6 +5,7 @@ llm-desk 通过 tools/cmd_dk2.py 载入它；每个名字既是 `python game.py 
 """
 import importlib
 import io
+import math
 import re
 import sys
 import time
@@ -39,7 +40,10 @@ _words = globals().get("_words") or {}  # 队员号 → 这一局用过哪些指
 book = attempts.Book(config.HOME / "door-kickers-2" / "attempts.json")
 _told = globals().get("_told")  # 已经发过战报的那一局
 _heard = globals().get("_heard")  # watch() 已经告诉过模型的：两次 watch 之间发生的事留到下一次报
-PER_MAN = 3  # 放行门槛：平均每个活人这么多步，挡掉走一步试一步的小计划
+PER_MAN = 3  # 放行门槛：平均每个活人这么多分，挡掉走一步试一步的小计划
+MERGE = 4.0  # 走路每离上一个计分点这么多米记 1 分，碎步合起来算
+_weight = globals().get("_weight") or {}  # 队员号 → 这一局计划的分量
+_anchor = globals().get("_anchor") or {}  # 队员号 → (上一个计分点, 站过位的门窗)
 # 只改状态、朝向的步子不算动作
 STANCE = set("run walk crouch stand silent loud sync unsync cautious bold look face strafe unlock reload primary secondary stop hold release wait drop disguise".split())
 
@@ -101,7 +105,7 @@ def _enter(rest, go):
         except (client.Refused, OSError, KeyError):
             pass
     _forget()
-    _plan.clear(), _broken.clear(), _text.clear(), _words.clear()
+    _plan.clear(), _broken.clear(), _text.clear(), _words.clear(), _weight.clear(), _anchor.clear()
     g = squad.enter("llm-enter", int(rest[0]), rest[1:], go=go)
     g.close()
     if not go:
@@ -119,6 +123,46 @@ def _late_ok(text):
     return bool(lines) and all(map(ok, lines))
 
 
+def _weigh(steps, at, openings, stacked):
+    """一个人这几步的分量，看走了多远、干了什么，不看写了几个点。返回 (分, 走到哪算到哪)。"""
+    units = 0
+    for step in steps:
+        words = step.lower().split()
+        if not words or words[0] in STANCE:
+            continue
+        nums = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", re.split(r"\bfacing\b", step.lower())[0])]
+        points = list(zip(nums[::2], nums[1::2]))
+        if words[0] not in ("to", "path"):
+            units += 1
+            if points and words[0] in ("enter", "climb", "vault", "kick", "breach", "crowbar", "hammer", "open"):
+                at = points[-1]
+            continue
+        for p in points:
+            far = int(math.dist(at, p) // MERGE)
+            beside = next((i for i, o in enumerate(openings) if math.dist(p, o) < 1.2), None)
+            if beside is not None and beside not in stacked:  # 贴门贴窗站位，挪得再近也算一下
+                stacked.add(beside)
+                units, at = units + max(1, far), p
+            elif far:
+                units, at = units + far, p
+    return units, at
+
+
+def _openings(q):
+    return [(d["x"], d["z"]) for d in (*q.plan.doors.values(), *q.plan.windows.values())]
+
+
+def _where(q, s):
+    ids = {i: n for n, i in q.people.items()}
+    return {ids[m["id"]]: (m["x"], m["z"]) for m in s["me"] if m["id"] in ids}
+
+
+def _scale(weights):
+    return (f"what counts is what the plan does, not how many points it has: walking counts 1 for every {MERGE:g} m from the last counted point (shorter hops add up first), "
+            "a spot beside a door or window 1, each action (kick, breach, enter, flash, climb, arrest, extract...) 1; states, looks and waits 0. Per trooper: "
+            f"{weights}, total {sum(weights.values())}")
+
+
 def _count(text, q, s, done):
     """记下 say() 排的步数：不带 + 的行换掉原来的路线，只有状态的行不动路线。"""
     alive = {m["id"] for m in s["me"] if _mine(m)}
@@ -130,7 +174,12 @@ def _count(text, q, s, done):
         whole = [t.strip() for t in re.split(r"[,;]", m[3]) if t.strip()]
         steps = [t.split()[0].lower() for t in whole]
         count = sum(max(1, len(re.findall(r"-?\d+(?:\.\d+)?", re.split(r"\bfacing\b", t)[0])) // 2) if t.lower().startswith("path") else t.split()[0].lower() not in STANCE for t in whole)  # 自己画的线，一个点算一步
+        where = _where(q, s)
         for n in who:
+            at, stacked = _anchor[n] if m[1] and n in _anchor else (where.get(n, (0, 0)), set())
+            units, at = _weigh([] if n in q.failed or "stop" in steps else whole, at, _openings(q), stacked)
+            _anchor[n] = at, stacked
+            _weight[n] = units + (_weight.get(n, 0) if m[1] else 0) if count else _weight.get(n, 0)
             _words[n] = (_words.get(n, set()) if m[1] or not attempts.steps(whole) else set()) | set(steps)
             bad = n in q.failed  # 写错的命令整条作废，人原地不动
             real = 0 if bad else count
@@ -152,12 +201,12 @@ def _too_small(s):
     people = [n for n, i in _squad().people.items() if i in alive]
     if broke := [f"#{n} {_broken[n]}" for n in people if n in _broken]:
         return "error: the clock does not start, these lines failed and are not what you planned:\n" + "\n".join(broke)
-    got = {n: _plan.get(n, 0) for n in people}
-    idle, total, need = [n for n, c in got.items() if not c], sum(got.values()), PER_MAN * len(people)
+    got = {n: _weight.get(n, 0) for n in people}
+    idle, total, need = [n for n in people if not _plan.get(n, 0)], sum(got.values()), PER_MAN * len(people)
     if not idle and total >= need:
         return ""
-    return (f"error: plan too small, the clock does not start. Queued action steps per trooper: {got}, total {total}, need at least {need} and at least 1 each"
-            " (states, looks and waits do not count). Queue the whole mission, not one probing move")
+    return (f"error: plan too small, the clock does not start. Need at least {need} in total and a real step for every trooper"
+            + (f" (none for {' '.join(f'#{n}' for n in idle)})" if idle else "") + f"; {_scale(got)}. Queue the whole mission, not one probing move")
 
 
 def _mine(m):
@@ -254,21 +303,29 @@ def _done(s):
         and not any(_mine(m) and (m["left"] > 1 or m["doing"] in squad.DOING) for m in s["me"])
 
 
-def _thin(text, s):
-    """重新规划也得是整套：活着的人每人有步骤，合计够数。"""
-    alive, steps = sum(map(_mine, s["me"])), {}
+def _thin(text, q, s):
+    """重新规划也得是整套：活着的人每人有步骤，分量够。"""
+    ids = {i: n for n, i in q.people.items()}
+    alive = [ids[m["id"]] for m in s["me"] if _mine(m) and m["id"] in ids]
+    where, openings = _where(q, s), _openings(q)
+    at = {n: (where[n], set()) for n in alive}
+    got, moved = dict.fromkeys(alive, 0), set()
     for line in text.splitlines():
         m = re.match(r"(?i)\s*\+?\s*(all|\d[\d,\s]*?)\s*:\s*(.+)", line)
-        if m:
-            n = sum(bool(t.split()) and t.split()[0].lower() not in STANCE for t in re.split(r"[,;]", m[2]))
-            for who in (["all"] if m[1].lower() == "all" else re.findall(r"\d+", m[1])):
-                steps[who] = steps.get(who, 0) + n
-    each = steps.pop("all", 0)
-    covered = alive if each else sum(v > 0 for v in steps.values())
-    total = each * alive + sum(steps.values())
-    if covered >= alive and total >= PER_MAN * alive:
+        if not m:
+            continue
+        steps = [t.strip() for t in re.split(r"[,;]", m[2]) if t.strip()]
+        for n in alive if m[1].lower() == "all" else [int(v) for v in re.findall(r"\d+", m[1])]:
+            if n not in got:
+                continue
+            units, here = _weigh(steps, at[n][0], openings, at[n][1])
+            got[n], at[n] = got[n] + units, (here, at[n][1])
+            if any(t.split()[0].lower() not in STANCE for t in steps):
+                moved.add(n)
+    need = PER_MAN * len(alive)
+    if len(moved) == len(alive) and sum(got.values()) >= need:
         return ""
-    return f"error: new plan too small: {total} action steps for {covered} of {alive} troopers, need every living trooper and at least {PER_MAN * alive} in total"
+    return f"error: new plan too small. Need at least {need} in total and a real step for every living trooper; {_scale(got)}"
 
 
 def _hp(q, s):
@@ -329,7 +386,7 @@ def _say(rest):
         s = q.game.state()
         if not _done(s):
             return "error: the queued orders are still running; a new plan is accepted once every living trooper has finished all of them. Until then only code(), watch(), restart(), and lines made of arrest [id] / secure [id] / extract / fire / detonate"
-        if why_not := _thin(text, s):
+        if why_not := _thin(text, q, s):
             return why_not
     done = q.say(text)
     if not late:
@@ -372,7 +429,7 @@ def _do(cmd, rest):
         return squad.doctrine(_game(), " ".join(rest) or None)
     if cmd == "deploy":
         _forget()
-        _plan.clear(), _broken.clear(), _text.clear(), _words.clear()
+        _plan.clear(), _broken.clear(), _text.clear(), _words.clear(), _weight.clear(), _anchor.clear()
         squad.begin(_game())
         return "deployed, time is stopped at 0 s\n" + _squad().report() + "\n" + _do("layout", [])
     if cmd == "pause":
@@ -396,7 +453,7 @@ def _do(cmd, rest):
         _game().ask("restart")
         _forget()
         time.sleep(1.5)
-        _plan.clear(), _broken.clear(), _text.clear(), _words.clear()
+        _plan.clear(), _broken.clear(), _text.clear(), _words.clear(), _weight.clear(), _anchor.clear()
         squad.begin(_game())  # 重开后停在部署界面，不部署时钟不会走
         return (sent + "\n" if sent else "") + "restarted, time is stopped at 0 s, no orders are left\n" + _squad().report()
     if cmd == "code":
