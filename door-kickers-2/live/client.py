@@ -145,10 +145,6 @@ class Game:
         """静默的人里，已经瞄着敌人的马上开火（游戏里的 F）。返回开火人数。"""
         return self.ask("fire", *who)["fired"]
 
-    def volley(self, *who):
-        """等这几个人都瞄好，同一帧一起开火。"""
-        self.ask("volley", *who)
-
     def kit(self, who):
         return self.ask("kit", who)["kit"]
 
