@@ -36,6 +36,7 @@ _shot = globals().get("_shot")
 _text = globals().get("_text") or {}  # 队员号 → 这一局写下的步骤，比对是不是换汤不换药
 book = attempts.Book(config.HOME / "door-kickers-2" / "attempts.json")
 _told = globals().get("_told")  # 已经发过战报的那一局
+_seen = globals().get("_seen")  # watch() 已经告诉过模型的：两次 watch 之间发生的事留到下一次报
 PER_MAN = 3  # 放行门槛：平均每个活人这么多步，挡掉走一步试一步的小计划
 # 只改状态、朝向的步子不算动作
 STANCE = set("run walk crouch stand silent loud sync unsync cautious bold look face strafe unlock reload primary secondary stop hold release wait drop disguise".split())
@@ -185,12 +186,15 @@ def _watch(rest):
     s = q.game.state()
     if "end" in s:
         return q.report(s) + "\n" + _after(q, s)
-    first = last = s["story"]
-    known = {p["id"] for p in s["seen"] if p["kind"] == 1}
-    busy, told = _busy(s), set(_ready(s))
+    global _seen
     if s["paused"]:
         if why_not := _go(q, s):
             return why_not
+    if not _seen or s["story"] < _seen["story"]:  # 会话中途重开过：从现在算起
+        _seen = _mark(s, _ready(s))
+    first = last = _seen["story"]
+    known, busy = _seen["known"], _seen["busy"] or _busy(s)
+    told = _seen["ready"] & set(_ready(s))  # 放行过的口令下次到齐要再报
     inbox, end, why = Path.cwd() / "inbox.txt", time.time() + min(seconds, 60), "time is up"
     feed = q.watch(3)
     try:
@@ -212,6 +216,7 @@ def _watch(rest):
             if new := set(_ready(s)) - told:
                 ids = {i: n for n, i in q.people.items()}
                 why = "; ".join(f"everybody waiting for code {c} is in position: " + " ".join(f"#{ids[i]}" for i in sorted(_ready(s)[c])) for c in sorted(new))
+                told |= new
                 break
             if busy and not _busy(s):
                 why = "everyone finished his orders"
@@ -220,11 +225,19 @@ def _watch(rest):
                 break
     finally:
         feed.close()
+    now = q.game.state()  # 先记游标再取战报：宁可下次重复一行，不漏
     news = q.story("INFO", first)
+    if "seen" in now:
+        _seen = _mark(now, told)
     verdict = _after(q, q.game.state()) if "end" in s else ""
     if any(w.lower() == "pause" for w in rest) and "end" not in s:
         why += " (there is no pause: the game keeps running)"
     return "\n".join([f"STOPPED WATCHING: {why}"] + ([news] if news else []) + [q.report()] + ([verdict] if verdict else []))
+
+
+def _mark(s, ready=()):
+    """从这一刻起算“没报过”。"""
+    return {"story": s["story"], "known": {p["id"] for p in s["seen"] if p["kind"] == 1}, "busy": _busy(s), "ready": set(ready)}
 
 
 def _done(s):
@@ -287,6 +300,8 @@ def _go(q, s):
         if why_not := book.check(q.plan.title, plan):
             return why_not
         book.start(q.plan.title, plan, _hp(q, s))
+        global _seen
+        _seen = _mark(s)
     q.game.resume()
     return ""
 
