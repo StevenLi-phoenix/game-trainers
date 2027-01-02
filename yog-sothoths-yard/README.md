@@ -34,7 +34,7 @@ $py = "..\llm-desk\.venv\Scripts\python.exe"
 - 适用 Steam build 24329824。
 - 装着插件时从 Steam 正常启动，游戏会自动退出，这是为了保护你的存档。自己玩之前删掉游戏目录里的 `Mods\YogCtl.dll`。
 - 会解锁 Steam 成就。
-- 整理成这一版后，没有重新编译插件，也没有再进游戏跑过。
+- 整理成这一版后重新编译过逻辑插件，没有再进游戏跑过。
 
 [经验](docs/notes.md)
 

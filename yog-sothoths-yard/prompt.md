@@ -10,6 +10,7 @@
 - `python game.py rat x y`：右键；`drag x1 y1 x2 y2`：左键按住拖动（`rdrag` 右键拖）。矿洞里右键是给污染格插旗（剩余污染数会减一），`ui` 里每格标着 未揭开 / 已标记 / 数字。
 - `python game.py key 键 [秒]`：通用键盘控制，任意键（字母、数字、space、esc、tab、方向键、f1…），组合 `w+d`，连按一串 `key w:1 d:0.5 space`。走动、快捷键都用它。
 - `python game.py at x y`：点某个坐标（列表里没有时用，比如剧情画面点任意处继续）。
+- `python game.py skip`：连点过对话，影片自动跳过、只有一个选项时自动点，遇到两个以上选项、便条或对话结束才停。
 - `python game.py shot` 截图，图片会直接给你：只在文字信息不够时用。
 - `python game.py wait 秒`。
 

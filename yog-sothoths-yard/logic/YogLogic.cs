@@ -250,7 +250,8 @@ public class Logic
             Application.runInBackground = true;
             QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = 30;
-            AudioListener.volume = 0f;
+            // 静音守候挂好后 yog.py 才放这个记号：声音只进虚拟声卡给录像，扬声器一直静音
+            AudioListener.volume = System.IO.File.Exists(@"D:\claude-tmp\yog\sound-on") ? 1f : 0f;
         }
     }
 
@@ -273,6 +274,12 @@ public class Logic
                 if (i < 0 || i >= targets.Count || targets[i] == null || !targets[i].activeInHierarchy) return "这个编号已经失效，重新 ui";
                 if (targets[i].name == "InteractiveObject") return VirtualClick(Center(targets[i]));
                 return Click(targets[i], Center(targets[i])) ;
+            case "/dbl": // 双击第 a 个：结尾影片这类要双击才跳过
+                var j = int.Parse(a);
+                if (j < 0 || j >= targets.Count || targets[j] == null || !targets[j].activeInHierarchy) return "这个编号已经失效，重新 ui";
+                var go = targets[j]; var c = Center(go);
+                Click(go, c);
+                return go != null && go.activeInHierarchy ? "双击 " + Click(go, c, 2) : "第一下就没了";
             case "/at":
                 // 坐标系：左上角为原点，和截图一致
                 var p = new Vector2(float.Parse(a), Screen.height - float.Parse(b));
@@ -355,9 +362,9 @@ public class Logic
         return hits.Count > 0 ? hits[0].gameObject : null;
     }
 
-    static string Click(GameObject go, Vector2 p)
+    static string Click(GameObject go, Vector2 p, int count = 1)
     {
-        var data = new PointerEventData(EventSystem.current) { position = p, button = PointerEventData.InputButton.Left };
+        var data = new PointerEventData(EventSystem.current) { position = p, button = PointerEventData.InputButton.Left, clickCount = count };
         var name = go.name;
         ExecuteEvents.ExecuteHierarchy(go, data, ExecuteEvents.pointerEnterHandler);
         ExecuteEvents.ExecuteHierarchy(go, data, ExecuteEvents.pointerDownHandler);

@@ -9,17 +9,21 @@
   drag x1 y1 x2 y2    左键按住从第一点拖到第二点（rdrag 是右键拖）
   shot        截图到 shot.png（用 Read 看）
   wait 秒
+  skip        连点过对话（影片自动跳过、只有一个选项自动点），遇到两个以上选项、便条或对话结束才停
   until 文字 [秒]   屏上出现这段文字就返回（默认最多等 60 秒）
   gone 文字 [秒]    这段文字消失就返回（过场、加载）
   change [秒]       界面一有变化就返回
 click/tap/at/wait 等动作之后只输出界面的增减；要看完整界面用 ui。按钮编号固定不变。
 """
-import json, os, re, sys, time, urllib.parse, urllib.request
+import contextlib, io, json, os, re, sys, time, urllib.parse, urllib.request
 from collections import Counter
 from pathlib import Path
 
-sys.stdout.reconfigure(encoding="utf-8")
-HERE = Path(__file__).resolve().parent
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+# 这些命令在 PTC 会话里直接执行（ptc.py 认 INLINE），省掉每次起进程；那时没有 __file__，当前目录就是工作目录
+INLINE = {"ui", "click", "at", "rat", "tap", "skip", "key", "drag", "rdrag"}
+HERE = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
 PORT = (HERE / "port.txt").read_text().strip() if (HERE / "port.txt").exists() else "47902"  # 别的游戏复用时写在旁边
 
 
@@ -28,7 +32,10 @@ def call(path, **q):
         with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/{path}?{urllib.parse.urlencode(q)}", timeout=30) as r:
             return r.read().decode("utf-8")
     except OSError:
-        sys.exit("连不上游戏（可能被用户关了）：记进 NOTES.md 后结束，不要重开。")
+        lost = "连不上游戏（可能被用户关了）：记进 NOTES.md 后结束，不要重开。"
+        if globals().get("LATER"):  # 在 PTC 会话里：不能把会话退掉
+            raise ConnectionError(lost)
+        sys.exit(lost)
 
 
 def compact(ui):
@@ -79,7 +86,7 @@ def show(after=False):
     new_text = list((Counter(texts) - Counter(old["texts"])).elements())
     lost_text = list((Counter(old["texts"]) - Counter(texts)).elements())
     total = len(buttons) + len(texts)
-    full = not after or os.environ.get("GAME_FULL") or len(added) + len(new_text) > total * 0.6
+    full = not after or os.environ.get("GAME_FULL") or globals().get("LATER") or len(added) + len(new_text) > total * 0.6
     if full:
         print(size, "== 可点 ==", *[f"[{ids[k]}] {k}" for k in buttons], "== 文字 ==", *texts, sep="\n")
     elif not (added or gone or new_text or lost_text):
@@ -94,6 +101,66 @@ def show(after=False):
             print("+", t)
         if lost_text:
             print("消失的文字:", " | ".join(re.sub(r"^\d+,\d+ ", "", t) for t in lost_text)[:300])
+
+
+def shape(ui):
+    """比较画面用：去掉编号和坐标，飘动的弹窗才不会让画面永远“还在变”。"""
+    return sorted(re.sub(r"^(\[\d+\] )?\d+,\d+ ", "", l) for l in ui.splitlines())
+
+
+def settle(before, most=1.2):
+    """动作之后等画面变完就走，不固定睡：变了且连续两次一样，或 0.4 秒都没动静，最多 most 秒。"""
+    start, last, before = time.time(), None, shape(before)
+    while True:
+        time.sleep(0.08)
+        now = shape(call("ui"))
+        spent = time.time() - start
+        if now == last and (now != before or spent >= 0.4) or spent >= most:
+            return
+        last = now
+
+
+def options(ui):
+    return re.findall(r"^\[(\d+)\] \S+ 「(.*?)」 \(Menu/OptionButton", ui, re.M | re.S)
+
+
+def skip():
+    """一直点过对话（只有一个选项时自己点掉），出现两个以上选项、便条或对话结束就停。"""
+    start, clicks, last, same, videos = time.time(), 0, None, 0, 0
+    while clicks < 400 and time.time() - start < 90:
+        ui = call("ui")
+        video = re.search(r"^\[(\d+)\] \S+ \(BG/VideoPlayer\)", ui, re.M)
+        if video:
+            if videos >= 5:
+                print("影片双击了几次还在，停下。")
+                break
+            print("跳影片:", call("dbl", a=video[1]))
+            videos += 1
+            time.sleep(1)
+            continue
+        panel = re.search(r"^\[(\d+)\] \S+ \(PlotWindow\(Clone\)/ClickPanel\)", ui, re.M)
+        only = options(ui)
+        if len(only) == 1 and "ReadingWindow" not in ui:
+            time.sleep(0.6)  # 选项可能一个个淡入：等一下还是只有它才算唯一
+            if options(call("ui")) == only:
+                print("唯一选项，点了:", only[0][1])
+                call("click", a=only[0][0])
+                clicks += 1
+                time.sleep(0.3)
+            continue
+        if not panel or "Menu/OptionButton" in ui or "ReadingWindow" in ui:
+            break
+        now = shape(ui)
+        same, last = same + 1 if now == last else 0, now
+        if same >= 25:
+            print("对话点了没反应，停下。")
+            break
+        call("click", a=panel[1])
+        clicks += 1
+        time.sleep(0.02)
+    print(f"连点了 {clicks} 次对话（{time.time() - start:.0f} 秒）")
+    settle("", 0.6)
+    show()
 
 
 def click(number):
@@ -113,14 +180,15 @@ def click(number):
 
 def tap(words):
     for w in words:
-        items = re.findall(r"^\[(\d+)\] \S+ ?(.*?)\(((?:[^()\n]|\([^()\n]*\))*)\)$", call("ui"), re.M)
+        ui = call("ui")
+        items = re.findall(r"^\[(\d+)\] \S+ ?(.*?)\(((?:[^()\n]|\([^()\n]*\))*)\)$", ui, re.M)
         hit = [n for n, label, name in items if label.strip() == f"「{w}」" or name == w or name.endswith("/" + w)]
         hit = hit or [n for n, label, name in items if w in label or w in name]
         if not hit:
             print(f"没找到“{w}”，停在这里。")
             break
         print(call("click", a=hit[0]))
-        time.sleep(1)
+        settle(ui)
     show()
 
 
@@ -140,7 +208,18 @@ def wait_for(cmd, a):
 
 
 def main(a):
+    if not globals().get("LATER"):
+        return run(a)
+    out = io.StringIO()  # PTC 直接调用时要返回文字
+    with contextlib.redirect_stdout(out):
+        run(a)
+    return out.getvalue().rstrip()
+
+
+def run(a):
     cmd = a[0] if a else ""
+    if cmd == "skip":
+        return skip()
     if cmd == "ui":
         return show()
     if cmd in ("until", "gone", "change"):
@@ -154,15 +233,18 @@ def main(a):
     if cmd == "wait":
         time.sleep(min(float(a[1]), 60))
         return show(after=True)
-    pause = 1
+    most, before = 1.2, call("ui") if cmd in ("click", "at", "rat") else ""
     if cmd == "click":
         clicked = click(a[1])
         if not clicked:
             return show()
-        if "PlotWindow(Clone)/ClickPanel" in clicked:  # 翻对话很快，不用等满 1 秒
-            pause = 0.35
+        if "PlotWindow(Clone)/ClickPanel" in clicked:  # 翻对话很快
+            most = 0.35
     elif cmd == "at":
-        print(call("at", a=a[1], b=a[2]))
+        hit = call("at", a=a[1], b=a[2])
+        print(hit)
+        if hit.endswith("ClickPanel"):  # 翻对话：打字动画一直在动，不用等画面停
+            most = 0.35
     elif cmd == "key":  # key w 1 ／ key w:1 d:0.5 space：依次按
         steps = [(a[1], a[2])] if len(a) == 3 and a[2].replace(".", "", 1).isdigit() else [(x.partition(":")[0], x.partition(":")[2] or "0.2") for x in a[1:]]
         for name, hold in steps:
@@ -176,7 +258,7 @@ def main(a):
     else:
         print(f"没有 {cmd!r} 这个命令。")
         return print(__doc__)
-    time.sleep(pause)
+    settle(before, most)
     show(after=True)
 
 
