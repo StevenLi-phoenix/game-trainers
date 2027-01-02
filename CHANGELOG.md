@@ -24,6 +24,7 @@
 
 ### Added
 
+- 大模型自动游玩：`llm-desk/agent/mcp_agent.py` 玩自带 MCP 的游戏，不截图、不碰鼠标。
 - 破门而入 2：大模型自动游玩，用同一套下令命令。
 - 破门而入 2：`squad.py unlock`、`upgrade`、`doctrine`：部署时花星星解锁配件、花战功升队员、点小队学说。
 - 破门而入 2：`squad.py info` 看装备、学说、升级的说明和数值；`shelf` 不写名字列全队；`doctrine reset` 退回学说点。
