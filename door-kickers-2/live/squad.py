@@ -487,7 +487,7 @@ class Squad:
                     raise ValueError(f"there is no {'door' if verb in DOOR else 'window'} at ({xz[0]:.1f},{xz[1]:.1f}), see layout()")
             if (named or pane) and verb not in AIM:
                 door = self._gap(plan.doors[named] if named else plan.windows[pane], at)
-            elif not door and (verb in DOOR or verb in THROW or verb in CHARGE or verb in ("enter", "smash", "climb")) and not xz:
+            elif not door and (verb in DOOR or verb in THROW or verb in CHARGE or verb in ("enter", "smash", "climb")) and (not xz or verb == "enter"):  # enter 到一个不是门的点：穿手边那扇门过去
                 door = self._here(at, "window" if verb in ("smash", "climb") else "door" if verb in DOOR else "")  # 人已经贴在门边，不用再说是哪扇
             if verb in MODE and not rest:
                 out.append(MODE[verb])

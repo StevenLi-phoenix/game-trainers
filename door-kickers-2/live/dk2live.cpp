@@ -1326,7 +1326,10 @@ static string order(void* h, bool fresh, const string& text) {  // text：用 ; 
                 V2 e = path_end(h);
                 if (urgent) e = {at<V3>(h, F.pos).x, at<V3>(h, F.pos).z};
                 float d = hypotf(t.x - e.x, t.z - e.z);
-                if (d < 0.1f) return "aim point is at his feet";
+                if (d < 0.1f) {  // 看自己脚下：只跳过这一下，别让整行命令作废
+                    put(note, "%sskipped %s at %.1f %.1f, he stands right there", note.empty() ? "" : "; ", verb.c_str(), t.x, t.z);
+                    continue;
+                }
                 act(h, verb == "look" ? 4 : 5, who, {(t.x - e.x) / d, 0, (t.z - e.z) / d}, {}, {}, 0, 0);
             }
         } else if (verb == "unlook") {  // 放开正在锁的方向
