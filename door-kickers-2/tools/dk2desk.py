@@ -270,9 +270,9 @@ def _after(q, s, note=""):
     if key == _told:
         return ""
     _told = key
-    won = squad.ENDS.get(s["end"], s["end"]).startswith("WON") if "end" in s else None
+    won = q._end(s["end"]).startswith("WON") if "end" in s else None
     book.finish(q.plan.title, won, _hp(q, s), note)
-    head = f"BATTLE REPORT of {q.plan.title}, " + (squad.ENDS.get(s["end"], s["end"]) if "end" in s else f"thrown away at {s['t'] / 1000:.1f}s: {note}")
+    head = f"BATTLE REPORT of {q.plan.title}, " + (q._end(s["end"]) if "end" in s else f"thrown away at {s['t'] / 1000:.1f}s: {note}")
     hp = _hp(q, s)
     hurt = [f"#{n} " + ("DEAD" if hp.get(str(n), 0) <= 0 else f"hp {hp[str(n)]:.0f}") for n in sorted(q.people) if hp.get(str(n), 0) < 100]
     text = "\n".join([head, "troopers hit: " + (", ".join(hurt) or "none"), "everything that happened, from the start:", q.story("INFO") or "nothing"])
@@ -369,7 +369,7 @@ def _do(cmd, rest):
         if s.get("t", 0) > 0 and "me" in s:  # 打过的一局要扔掉：先看清输在哪
             hp = _hp(q, s)
             hit = [f"#{n}" for n in sorted(q.people) if hp.get(str(n), 0) < 100]
-            won = "end" in s and squad.ENDS.get(s["end"], s["end"]).startswith("WON")
+            won = "end" in s and q._end(s["end"]).startswith("WON")
             if not won and (len(why) < 15 or [n for n in hit if n not in why]):  # 没赢就要重来：先说清输在哪
                 sent = _after(q, s) if "end" in s else ""
                 return ("error: not restarted. " + (sent or "Read log() of this run first.") + " Then say where it was lost and what you change, naming every trooper who was hit"
