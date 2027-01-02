@@ -280,6 +280,12 @@ class Plan:
         """走得进去的房间；其余是墙外的空地。"""
         return set(self.rooms) - self.outside
 
+    def jamb(self, p, opening):
+        """贴在这扇门或窗的框边上：不正对洞口、不站进门框。走廊窄到没有别的藏身处时的站位。"""
+        x, z = p[0] - opening["x"], p[1] - opening["z"]
+        off, deep = abs(z * opening["nx"] - x * opening["nz"]), opening["side"] * (x * opening["nx"] + z * opening["nz"])
+        return off >= 0.45 and 0.35 <= deep < 1.2
+
     def exposed(self, p, opening=None):
         """站在 p 是不是在挨打的位置：任何门窗的框里，或者正对着 opening（要往里扔东西、开着就能朝外打的那一个）。"""
         def where(d):  # 离中线多远、离墙面多远
@@ -623,13 +629,17 @@ class Squad:
                     if hand and not gate:
                         refuse("left/right needs a door or window to stand beside")
                     spot = stand or sides[hand]
-                    if bare(spot):
+                    if bare(spot) and not (hand and gate and plan.jamb(spot, gate)):
                         refuse(f"({spot[0]:.1f},{spot[1]:.1f}) is in front of an opening")
                     if not via and not after and not can([spot])[0]:
                         refuse(f"it cannot be thrown to ({to[0]:.1f},{to[1]:.1f}) from ({spot[0]:.1f},{spot[1]:.1f})")
                 elif via or after:  # 开门扔（或计划里前面已经开了）：贴在近的那一侧门边
-                    if math.dist(at, (gate["x"], gate["z"])) > 1.5 or bare(at):
+                    if math.dist(at, (gate["x"], gate["z"])) > 1.5 or bare(at) and not plan.jamb(at, gate):
                         spot = min((p for p in sides.values() if not bare(p)), key=lambda p: math.dist(p, at), default=None)
+                        if spot is None:  # 走廊窄、门边没有完全藏得住的地方：贴着门框站
+                            spot = min((p for p in sides.values() if plan.jamb(p, gate)), key=lambda p: math.dist(p, at), default=None)
+                            if spot:
+                                self.hints[n] = "narrow here: no fully covered place beside this opening, he throws from tight against the frame"
                         if spot is None:
                             refuse(f"there is no room to stand beside {'window' if gate['pane'] else 'door'} at ({gate['x']:.1f},{gate['z']:.1f}) on this side")
                 else:  # 开着的门、墙头、空地：门两侧和脚下优先，人不动就能扔最好；不行就在同一间屋 4 米内另找一处有掩护的
