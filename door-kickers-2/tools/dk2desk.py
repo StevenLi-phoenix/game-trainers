@@ -13,7 +13,10 @@ from pathlib import Path
 LIVE = Path(__file__).resolve().parents[1] / "live"
 if str(LIVE) not in sys.path:
     sys.path.insert(0, str(LIVE))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "llm-desk" / "tools"))
+import attempts  # noqa: E402
 import client  # noqa: E402
+import config  # noqa: E402
 import squad  # noqa: E402
 
 NO_MOUSE = ("click", "rat", "dclick", "drag", "rdrag", "hover", "key", "hold", "wheel", "mouse")
@@ -30,6 +33,9 @@ _broken = globals().get("_broken") or {}  # 队员号 → 他那行是怎么没�
 GOES = re.compile(r"(to|enter|path|vault|climb|flash|frag|stinger|smoke|molotov|grenade|rocket|suppress)\b")
 _stood = globals().get("_stood", {})
 _shot = globals().get("_shot")
+_text = globals().get("_text") or {}  # 队员号 → 这一局写下的步骤，比对是不是换汤不换药
+book = attempts.Book(config.HOME / "door-kickers-2" / "attempts.json")
+_told = globals().get("_told")  # 已经发过战报的那一局
 PER_MAN = 3  # 放行门槛：平均每个活人这么多步，挡掉走一步试一步的小计划
 # 只改状态、朝向的步子不算动作
 STANCE = set("run walk crouch stand silent loud sync unsync cautious bold look face strafe unlock reload primary secondary stop hold release wait drop disguise".split())
@@ -84,8 +90,15 @@ def _drop():
 
 
 def _enter(rest, go):
+    if _q is not None:  # 换关或重进：上一局打过的先判掉、发战报
+        try:
+            s = _q.game.state()
+            if s.get("t", 0) > 0:
+                _after(_q, s, "" if "end" in s else "left the mission")
+        except (client.Refused, OSError, KeyError):
+            pass
     _forget()
-    _plan.clear(), _broken.clear()
+    _plan.clear(), _broken.clear(), _text.clear()
     g = squad.enter("llm-enter", int(rest[0]), rest[1:], go=go)
     g.close()
     if not go:
@@ -117,6 +130,10 @@ def _count(text, q, s, done):
         for n in who:
             bad = n in q.failed  # 写错的命令整条作废，人原地不动
             real = 0 if bad else count
+            if bad or "stop" in steps:
+                _text[n] = []
+            elif attempts.steps(whole):
+                _text[n] = (_text.get(n, []) if m[1] else []) + attempts.steps(whole)
             if bad or "stop" in steps:
                 _plan[n] = real
             elif real:
@@ -173,14 +190,13 @@ def _watch(rest):
     q = _squad()
     s = q.game.state()
     if "end" in s:
-        return q.report(s)
+        return q.report(s) + "\n" + _after(q, s)
     first = last = s["story"]
     known = {p["id"] for p in s["seen"] if p["kind"] == 1}
     busy, told = _busy(s), set(_ready(s))
     if s["paused"]:
-        if why_not := _too_small(s):
+        if why_not := _go(q, s):
             return why_not
-        q.game.resume()
     inbox, end, why = Path.cwd() / "inbox.txt", time.time() + min(seconds, 60), "time is up"
     feed = q.watch(3)
     try:
@@ -211,9 +227,10 @@ def _watch(rest):
     finally:
         feed.close()
     news = q.story("INFO", first)
+    verdict = _after(q, q.game.state()) if "end" in s else ""
     if any(w.lower() == "pause" for w in rest) and "end" not in s:
         why += " (there is no pause: the game keeps running)"
-    return "\n".join([f"STOPPED WATCHING: {why}"] + ([news] if news else []) + [q.report()])
+    return "\n".join([f"STOPPED WATCHING: {why}"] + ([news] if news else []) + [q.report()] + ([verdict] if verdict else []))
 
 
 def _done(s):
@@ -237,6 +254,47 @@ def _thin(text, s):
     if covered >= alive and total >= PER_MAN * alive:
         return ""
     return f"error: new plan too small: {total} action steps for {covered} of {alive} troopers, need every living trooper and at least {PER_MAN * alive} in total"
+
+
+def _hp(q, s):
+    ids = {i: n for n, i in q.people.items()}
+    return {str(ids[m["id"]]): max(0, m["hp"]) for m in s["me"] if m["id"] in ids}
+
+
+def _after(q, s, note=""):
+    """一局打完（或中途不打了）：记下结果，整局战报当一条消息直接发给模型。返回给函数返回值用的一句；发过就返回空串。"""
+    global _told
+    if "me" not in s or "end" not in s and not note:
+        return ""
+    key = q.plan.title, s["story"], s.get("end", note)
+    if key == _told:
+        return ""
+    _told = key
+    won = squad.ENDS.get(s["end"], s["end"]).startswith("WON") if "end" in s else None
+    book.finish(q.plan.title, won, _hp(q, s), note)
+    head = f"BATTLE REPORT of {q.plan.title}, " + (squad.ENDS.get(s["end"], s["end"]) if "end" in s else f"thrown away at {s['t'] / 1000:.1f}s: {note}")
+    hp = _hp(q, s)
+    hurt = [f"#{n} " + ("DEAD" if hp.get(str(n), 0) <= 0 else f"hp {hp[str(n)]:.0f}") for n in sorted(q.people) if hp.get(str(n), 0) < 100]
+    text = "\n".join([head, "troopers hit: " + (", ".join(hurt) or "none"), "everything that happened, from the start:", q.story("INFO") or "nothing"])
+    inbox = Path.cwd() / "inbox.txt"
+    if (Path.cwd() / "context.jsonl").exists():  # 只发给模型的会话；函数返回常被它只打印前几百字，所以单独发
+        with inbox.open("a", encoding="utf-8") as f:
+            f.write(text + "\n")
+        return "The full battle report of this run is in your next message; read it before doing anything else."
+    return text
+
+
+def _go(q, s):
+    """放行。不许原样重跑放行过的方案；放行的这套记下来。返回拒绝的理由，空串是放行了。"""
+    if why_not := _too_small(s):
+        return why_not
+    if s["t"] == 0:
+        plan = {str(n): list(v) for n, v in _text.items()}
+        if why_not := book.check(q.plan.title, plan):
+            return why_not
+        book.start(q.plan.title, plan, _hp(q, s))
+    q.game.resume()
+    return ""
 
 
 def _say(rest):
@@ -296,23 +354,33 @@ def _do(cmd, rest):
         return squad.doctrine(_game(), " ".join(rest) or None)
     if cmd == "deploy":
         _forget()
-        _plan.clear(), _broken.clear()
+        _plan.clear(), _broken.clear(), _text.clear()
         squad.begin(_game())
         return "deployed, time is stopped at 0 s\n" + _squad().report()
     if cmd == "pause":
         return "error: there is no pause. Plan everything while time is stopped at 0 s; after resume() the game runs"
     if cmd == "resume":
-        if why_not := _too_small(_game().state()):
-            return why_not
-        _game().ask(cmd)
-        return "resumed"
+        q = _squad()
+        return _go(q, q.game.state()) or "resumed"
     if cmd == "restart":
+        q = _squad()
+        s = q.game.state()
+        why, sent = " ".join(rest).strip(), ""
+        if s.get("t", 0) > 0 and "me" in s:  # 打过的一局要扔掉：先看清输在哪
+            hp = _hp(q, s)
+            hit = [f"#{n}" for n in sorted(q.people) if hp.get(str(n), 0) < 100]
+            won = "end" in s and squad.ENDS.get(s["end"], s["end"]).startswith("WON")
+            if not won and (len(why) < 15 or [n for n in hit if n not in why]):  # 没赢就要重来：先说清输在哪
+                sent = _after(q, s) if "end" in s else ""
+                return ("error: not restarted. " + (sent or "Read log() of this run first.") + " Then say where it was lost and what you change, naming every trooper who was hit"
+                        + (f" ({' '.join(hit)})" if hit else "") + ": restart('#2 was shot through the window at (6,1) while reloading; #1 covers it first')")
+            sent = _after(q, s, why)
         _game().ask("restart")
         _forget()
         time.sleep(1.5)
-        _plan.clear(), _broken.clear()
+        _plan.clear(), _broken.clear(), _text.clear()
         squad.begin(_game())  # 重开后停在部署界面，不部署时钟不会走
-        return "restarted, time is stopped at 0 s, no orders are left\n" + _squad().report()
+        return (sent + "\n" if sent else "") + "restarted, time is stopped at 0 s, no orders are left\n" + _squad().report()
     if cmd == "code":
         _game().code(rest[0].upper())
         return "code " + rest[0].upper()
@@ -324,7 +392,9 @@ def _do(cmd, rest):
     if cmd == "layout":
         return q.plan.table()
     if cmd == "report":
-        return q.report()
+        s = q.game.state()
+        verdict = _after(q, s) if "end" in s else ""
+        return q.report(s) + ("\n" + verdict if verdict else "")
     if cmd == "log":
         return q.story(*[w.upper() for w in rest[:1]]) or "nothing yet"
     if cmd == "gear":
