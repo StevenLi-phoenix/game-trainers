@@ -18,7 +18,7 @@ import squad  # noqa: E402
 
 NO_MOUSE = ("click", "rat", "dclick", "drag", "rdrag", "hover", "key", "hold", "wheel", "mouse")
 COMMANDS = ("missions", "enter", "prep", "pick", "shelf", "equip", "deploy", "layout", "report", "log", "gear", "spot", "cover",
-            "say", "watch", "code", "pause", "resume", "restart", "camera", "steps") + NO_MOUSE
+            "say", "watch", "code", "resume", "restart", "camera", "steps") + NO_MOUSE
 LINE = re.compile(r"(?i)\s*\+?\s*(all|\d[\d,\s]*|sniper|hostage\s*\d+)\s*:")
 
 # 模块被重新载入时这些要留着：连接数有上限
@@ -87,10 +87,9 @@ def _busy(s):
 
 
 def _watch(rest):
-    """让游戏跑着，直到有事发生。rest：秒数、"pause"（返回前暂停）、级别（到这个级别的战报才叫醒）。"""
+    """让游戏跑着，直到有事发生。rest：秒数、级别（到这个级别的战报才叫醒）。"""
     seconds = next((float(w) for w in rest if re.fullmatch(r"\d+(\.\d+)?", w)), 10.0)
     level = next((w.upper() for w in rest if w.upper() in squad.LEVELS), "INFO")
-    pause = any(w.lower() == "pause" for w in rest)
     q = _squad()
     s = q.game.state()
     if "end" in s:
@@ -125,9 +124,9 @@ def _watch(rest):
                 break
     finally:
         feed.close()
-    if pause and "end" not in s:
-        q.game.pause()
     news = q.story("INFO", first)
+    if any(w.lower() == "pause" for w in rest) and "end" not in s:
+        why += " (there is no pause: the game keeps running)"
     return "\n".join([f"STOPPED WATCHING: {why}"] + ([news] if news else []) + [q.report()])
 
 
@@ -165,9 +164,11 @@ def _do(cmd, rest):
         _forget()
         squad.begin(_game())
         return "deployed, time is stopped at 0 s\n" + _squad().report()
-    if cmd in ("pause", "resume"):
+    if cmd == "pause":
+        return "error: there is no pause. Plan everything while time is stopped at 0 s; after resume() the game runs"
+    if cmd == "resume":
         _game().ask(cmd)
-        return cmd + "d"
+        return "resumed"
     if cmd == "restart":
         _game().ask("restart")
         _forget()
