@@ -26,6 +26,8 @@ _g = globals().get("_g")
 _q = globals().get("_q")
 _seen = globals().get("_seen")
 _plan = globals().get("_plan") or {}  # 队员号 → 这一局 0 秒时排了几步动作
+_went = globals().get("_went") or {}  # 队员号 → 他的计划去到或往里投掷的房间
+GOES = re.compile(r"(to|enter|path|vault|climb|flash|frag|stinger|smoke|molotov|grenade|rocket|suppress)\b")
 PER_MAN = 3  # 放行门槛：平均每个活人这么多步，挡掉走一步试一步的小计划
 # 只改状态、朝向的步子不算动作
 STANCE = set("run walk crouch stand silent loud sync unsync cautious bold look face strafe unlock reload primary secondary stop hold release wait drop disguise".split())
@@ -78,13 +80,22 @@ def _drop():
 
 def _enter(rest, go):
     _forget()
-    _plan.clear()
+    _plan.clear(), _went.clear()
     g = squad.enter("llm-enter", int(rest[0]), rest[1:], go=go)
     g.close()
     if not go:
         return squad.lineup(_game())
     q = _squad()
     return "\n".join([q.plan.table(), q.report(), "GEAR:", q.gear(), "Time is stopped at 0 s. Give orders, then watch()."])
+
+
+def _reach(step, plan):
+    """这一步把人或投掷物送进哪些房间；只是朝那边看不算。"""
+    step = re.split(r"\bfacing\b|\bon [a-d]\b", step.lower())[0].strip()
+    if not GOES.match(step):
+        return set()
+    nums = [float(v) for v in re.findall(r"(?<![a-z\d.])-?\d+(?:\.\d+)?", step)]
+    return {int(v) for v in re.findall(r"\broom(\d+)", step)} | {plan.room_at(x, z) for x, z in zip(nums[::2], nums[1::2])}
 
 
 def _late_ok(text):
@@ -104,14 +115,17 @@ def _count(text, q, s, done):
         if not m:
             continue
         who = [n for n, i in q.people.items() if i in alive] if m[2].lower() == "all" else [int(n) for n in re.findall(r"\d+", m[2])]
-        steps = [t.split()[0].lower() for t in re.split(r"[,;]", m[3]) if t.split()]
+        whole = [t.strip() for t in re.split(r"[,;]", m[3]) if t.strip()]
+        steps = [t.split()[0].lower() for t in whole]
         bad = "cancelled" in str(done.get(m[2], ""))  # 写错的命令整条作废，人原地不动
         real = 0 if bad else sum(t not in STANCE for t in steps)
         for n in who:
+            rooms = set() if bad else set().union(*(_reach(t, q.plan) for t in whole))
             if bad or "stop" in steps:
-                _plan[n] = real
+                _plan[n], _went[n] = real, rooms
             elif real:
                 _plan[n] = real + (_plan.get(n, 0) if m[1] else 0)
+                _went[n] = rooms | (_went.get(n, set()) if m[1] else set())
 
 
 def _too_small(s):
@@ -122,6 +136,12 @@ def _too_small(s):
     people = [n for n, i in _squad().people.items() if i in alive]
     got = {n: _plan.get(n, 0) for n in people}
     idle, total, need = [n for n, c in got.items() if not c], sum(got.values()), PER_MAN * len(people)
+    q = _squad()
+    covered = set().union(*(_went.get(n, set()) for n in people), {q.plan.room_at(m["x"], m["z"]) for m in s["me"] if m["hp"] > 0})
+    missing = sorted(q.plan.linked() & set(q.plan.rooms) - covered)
+    if missing:
+        return ("error: the clock does not start, the plan leaves rooms out: " + " ".join(f"room{r}" for r in missing)
+                + ". Every room needs someone going in (to/enter roomN, or a point inside it) or something thrown into it; looking at it does not count")
     if not idle and total >= need:
         return ""
     return (f"error: plan too small, the clock does not start. Queued action steps per trooper: {got}, total {total}, need at least {need} and at least 1 each"
@@ -217,7 +237,7 @@ def _do(cmd, rest):
         return "equipped"
     if cmd == "deploy":
         _forget()
-        _plan.clear()
+        _plan.clear(), _went.clear()
         squad.begin(_game())
         return "deployed, time is stopped at 0 s\n" + _squad().report()
     if cmd == "pause":
@@ -231,7 +251,7 @@ def _do(cmd, rest):
         _game().ask("restart")
         _forget()
         time.sleep(1.5)
-        _plan.clear()
+        _plan.clear(), _went.clear()
         squad.begin(_game())  # 重开后停在部署界面，不部署时钟不会走
         return "restarted, time is stopped at 0 s, no orders are left\n" + _squad().report()
     if cmd == "code":
