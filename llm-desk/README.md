@@ -7,6 +7,7 @@
 | [图灵完备](../turing-complete/) | `turing` |
 | [Mindustry](../mindustry/) | `mindustry` |
 | [苏丹的游戏](../sultans-game/) | `sultan` |
+| [暗黑地牢](../darkest-dungeon/) | `darkest` |
 | [犹格索托斯的庭院](../yog-sothoths-yard/) | 自带启动脚本 |
 
 - 游戏窗口不用在前台，不占用你的鼠标和键盘。

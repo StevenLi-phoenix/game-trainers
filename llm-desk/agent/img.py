@@ -187,10 +187,29 @@ class Img:
         return Img(im, self._at)
 
 
+def edged(im):
+    """整张截图：四条边上画刻度，标的就是点击坐标。直接画在画面上，图的大小和坐标都不变。"""
+    im = im.convert("RGB")
+    over = Image.new("RGBA", im.size, (0, 0, 0, 0))
+    d, f, (w, h) = ImageDraw.Draw(over), font(12), im.size
+    ink, edge = (255, 235, 0, 230), (0, 0, 0, 200)
+    for size, across in ((w, True), (h, False)):
+        for v in range(0, size, 20):
+            long = 12 if v % 100 == 0 else 5
+            for a, b in ((0, long), ((h if across else w) - 1, (h if across else w) - 1 - long)):
+                line = (v, a, v, b) if across else (a, v, b, v)
+                d.line(line, fill=edge, width=3)
+                d.line(line, fill=ink, width=1)
+            if v and v % 100 == 0 and size - v > 15:
+                for spot, anchor in (((v, 13), "ma"), ((v, h - 14), "md")) if across else (((15, v), "lm"), ((w - 16, v), "rm")):
+                    d.text(spot, str(v), fill=ink, font=f, anchor=anchor, stroke_width=2, stroke_fill=edge)
+    return Image.alpha_composite(im.convert("RGBA"), over).convert("RGB")
+
+
 def ruled(i):
     """裁剪或放大过的图，上边和左边加一条标尺，标的是原画面坐标。"""
     if not i._at or i._at == (0, 0, 1, 1) or min(i.size) < 40:
-        return i._im
+        return edged(i._im) if "clicks" in i._im.info else i._im  # 带 clicks 的是整张截图，拼图不画
     left, top, (ox, oy, kx, ky) = 34, 18, i._at
     out = Image.new("RGB", (i.width + left, i.height + top), "black")
     out.paste(i._im, (left, top))

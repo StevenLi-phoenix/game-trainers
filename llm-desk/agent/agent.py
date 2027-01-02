@@ -163,10 +163,12 @@ def ptc(code, images=None):
     return note + (reply["out"].strip() or "(无输出)")
 
 
-def shrink(png):
-    """截图转 JPEG 再进对话：整张 PNG 约 1 MB，每次请求都要重传。返回 data URL。"""
-    convert = "import io,sys;from PIL import Image;Image.open(io.BytesIO(sys.stdin.buffer.read())).convert('RGB').save(sys.stdout.buffer,'JPEG',quality=75)"
-    r = subprocess.run([sys.executable, "-I", "-c", convert], input=png, capture_output=True, timeout=60)
+def shrink(png, ruler=False):
+    """截图转 JPEG 再进对话：整张 PNG 约 1 MB，每次请求都要重传。返回 data URL。ruler：四边画上点击坐标的刻度。"""
+    convert = ("import io,sys;from PIL import Image;i=Image.open(io.BytesIO(sys.stdin.buffer.read())).convert('RGB')\n"
+               "if sys.argv[1:]: sys.path.insert(0,sys.argv[1]);import img;i=img.edged(i)\n"
+               "i.save(sys.stdout.buffer,'JPEG',quality=75)")
+    r = subprocess.run([sys.executable, "-I", "-c", convert, *([str(Path(__file__).resolve().parent)] if ruler else [])], input=png, capture_output=True, timeout=60)
     kind, data = ("jpeg", r.stdout) if r.returncode == 0 and r.stdout else ("png", png)
     return f"data:image/{kind};base64," + base64.b64encode(data).decode()
 
@@ -448,12 +450,13 @@ def load():
 
 SYSTEM = {"role": "system", "content": f"你用工具打游戏。说明里的 `python {script} X` 用 run 工具执行（args 就是 X 拆开）。"
                                        "每次动手前用一两句中文说你在想什么，这句话会显示在游戏画面上给不熟悉游戏的人看：说大白话，成就和物品用中文名，不用代号。互不依赖的操作一次发多个工具调用，连续的固定步骤用 python 工具一次做完。不要停下来问问题。"}
-brief = Path(prompt).read_text("utf-8").split("\n你是接班的")[0].strip()
+COMMON = "\n\n" + (Path(__file__).parent / "prompt-common.md").read_text("utf-8").strip()  # 所有游戏通用的要求
+brief = Path(prompt).read_text("utf-8").split("\n你是接班的")[0].strip() + COMMON
 messages = load()
 if not messages:
     messages = [
         SYSTEM,
-        {"role": "user", "content": Path(prompt).read_text("utf-8") + "\n\n脚本库：重复用到的操作序列或检查，用 script_save 存下来，下次直接 script_run。"
+        {"role": "user", "content": Path(prompt).read_text("utf-8") + COMMON + "\n\n脚本库：重复用到的操作序列或检查，用 script_save 存下来，下次直接 script_run。"
                                     + (f"现有脚本：{library()}" if library() else "现在还是空的。")},
     ]
     rewrite()
@@ -563,7 +566,7 @@ while True:
         images.append(SHOT)  # 刚截的图直接给模型，省一次 read_file
     for f in images:
         add({"role": "user", "content": [{"type": "text", "text": f.name}, {
-            "type": "image_url", "image_url": {"url": shrink(f.read_bytes())}}]})
+            "type": "image_url", "image_url": {"url": shrink(f.read_bytes(), ruler=f == SHOT)}}]})
     trim_images()
     used = (res.get("usage") or {}).get("prompt_tokens", 0)
     if used > COMPACT_AT:
