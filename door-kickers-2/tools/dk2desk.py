@@ -27,6 +27,7 @@ _q = globals().get("_q")
 _seen = globals().get("_seen")
 _plan = globals().get("_plan") or {}  # 队员号 → 这一局 0 秒时排了几步动作
 _went = globals().get("_went") or {}  # 队员号 → 他的计划去到或往里投掷的房间
+_broken = globals().get("_broken") or {}  # 队员号 → 他那行是怎么没成的
 GOES = re.compile(r"(to|enter|path|vault|climb|flash|frag|stinger|smoke|molotov|grenade|rocket|suppress)\b")
 _shot = globals().get("_shot")
 PER_MAN = 3  # 放行门槛：平均每个活人这么多步，挡掉走一步试一步的小计划
@@ -81,7 +82,7 @@ def _drop():
 
 def _enter(rest, go):
     _forget()
-    _plan.clear(), _went.clear()
+    _plan.clear(), _went.clear(), _broken.clear()
     g = squad.enter("llm-enter", int(rest[0]), rest[1:], go=go)
     g.close()
     if not go:
@@ -118,9 +119,10 @@ def _count(text, q, s, done):
         who = [n for n, i in q.people.items() if i in alive] if m[2].lower() == "all" else [int(n) for n in re.findall(r"\d+", m[2])]
         whole = [t.strip() for t in re.split(r"[,;]", m[3]) if t.strip()]
         steps = [t.split()[0].lower() for t in whole]
-        bad = "cancelled" in str(done.get(m[2], ""))  # 写错的命令整条作废，人原地不动
-        real = 0 if bad else sum(t not in STANCE for t in steps)
+        count = sum(t not in STANCE for t in steps)
         for n in who:
+            bad = n in q.failed  # 写错的命令整条作废，人原地不动
+            real = 0 if bad else count
             rooms = set() if bad else set().union(*(_reach(t, q.plan) for t in whole))
             if bad or "stop" in steps:
                 _plan[n], _went[n] = real, rooms
@@ -135,6 +137,8 @@ def _too_small(s):
         return ""
     alive = {m["id"] for m in s["me"] if m["hp"] > 0}
     people = [n for n, i in _squad().people.items() if i in alive]
+    if broke := [f"#{n} {_broken[n]}" for n in people if n in _broken]:
+        return "error: the clock does not start, these lines failed and are not what you planned:\n" + "\n".join(broke)
     got = {n: _plan.get(n, 0) for n in people}
     idle, total, need = [n for n, c in got.items() if not c], sum(got.values()), PER_MAN * len(people)
     q = _squad()
@@ -241,7 +245,12 @@ def _say(rest):
     done = q.say(text)
     if not late:
         _count(text, q, q.game.state(), done)
-    return "\n".join(f"{n}: {r}" for n, r in done.items()) or "nothing to do"
+    for n in done:
+        if isinstance(n, int):
+            _broken.pop(n, None)
+    _broken.update(q.failed)
+    head = f"!! FAILED for {' '.join(f'#{n}' for n in q.failed)}: read the reason and send them a line that works" + ("" if late else "; resume() is refused until then") + "\n" if q.failed else ""
+    return head + ("\n".join(f"{n}: {r}" for n, r in done.items()) or "nothing to do")
 
 
 def _do(cmd, rest):
@@ -272,7 +281,7 @@ def _do(cmd, rest):
         return squad.doctrine(_game(), " ".join(rest) or None)
     if cmd == "deploy":
         _forget()
-        _plan.clear(), _went.clear()
+        _plan.clear(), _went.clear(), _broken.clear()
         squad.begin(_game())
         return "deployed, time is stopped at 0 s\n" + _squad().report()
     if cmd == "pause":
@@ -286,7 +295,7 @@ def _do(cmd, rest):
         _game().ask("restart")
         _forget()
         time.sleep(1.5)
-        _plan.clear(), _went.clear()
+        _plan.clear(), _went.clear(), _broken.clear()
         squad.begin(_game())  # 重开后停在部署界面，不部署时钟不会走
         return "restarted, time is stopped at 0 s, no orders are left\n" + _squad().report()
     if cmd == "code":

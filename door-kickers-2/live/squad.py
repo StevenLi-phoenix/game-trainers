@@ -32,7 +32,9 @@ DOORS, WINDOWS, WALLS
   smash [window2]     clear glass, curtains and obstacles
   blast door3 | window2 | room2     set a charge and blow it at once (room2 = through its wall); plant ... sets it and waits for detonate or a code
 THROW, SHOOT
-  flash frag stinger smoke molotov [TARGET]     no target = into the door at hand; he opens a closed door himself
+  flash frag stinger smoke molotov [TARGET] [left|right] [from x z]     TARGET = door3 / window2 / room2 / x z / enemy id; none = into the door at hand
+      a closed door: he stands beside it, opens it and side-throws; left/right picks the side, from x z picks the spot
+      nobody ever throws from inside a doorway or square in front of it: if no covered spot works, the step fails and says what does
   grenade TARGET, rocket TARGET     grenade launcher, rocket launcher
   suppress TARGET     sustained fire (machine gunner)
   mountgun [id]     use a fixed machine gun, walking away leaves it
@@ -135,25 +137,39 @@ class Plan:
             for i in self._box(d["x"], d["z"], 0.55 if d["nx"] == 0 else 0.13, 0.55 if d["nx"] else 0.13):
                 cut[i] = False
         self.room = [0] * len(cut)
-        self.rooms = {}
+        whole = []  # 墙和门围起来的一整片
         for i in range(len(cut)):
             if cut[i] and not self.room[i]:
-                n = len(self.rooms) + 1
                 cells, todo = [], [i]
-                self.room[i] = n
+                self.room[i] = -1
                 while todo:
                     j = todo.pop()
                     cells.append(j)
                     x = j % self.w
                     for k in ((j - 1) if x else -1, (j + 1) if x < self.w - 1 else -1, j - self.w, j + self.w):
                         if 0 <= k < len(cut) and cut[k] and not self.room[k]:
-                            self.room[k] = n
+                            self.room[k] = -1
                             todo.append(k)
-                if len(cells) < 6:
-                    for j in cells:
-                        self.room[j] = -1
-                else:
-                    self.rooms[n] = cells
+                if len(cells) >= 6:
+                    whole.append(cells)
+        gates = set()  # 有门通进去的那几片；其余是墙外
+        home = {j: n for n, cells in enumerate(whole) for j in cells}
+        for d in m["doors"]:
+            for s in (-1, 1):
+                gates |= {home[j] for j in self._box(d["x"] + s * d["nx"] * 0.6, d["z"] + s * d["nz"] * 0.6, 0.5, 0.5) if j in home}
+        gates |= {home[j] for p in self.rescue for j in self._box(*p, 0.5, 0.5) if j in home}
+        parts = [(n not in gates, n, part) for n, cells in enumerate(whole) for part in [cells]]
+        self.rooms = {r: part for r, (_, _, part) in enumerate(parts, 1)}
+        self.whole = {r: n for r, (_, n, _) in enumerate(parts, 1)}  # 房间号 → 属于哪一整片；同一片里不用过门
+        self.outside = {r for r, (out, _, _) in enumerate(parts, 1) if out}
+        for r, part in self.rooms.items():
+            for j in part:
+                self.room[j] = r
+        self.touch = {r: set() for r in self.rooms}  # 空地拆出来的相邻几块
+        for i, r in enumerate(self.room):
+            for k in (i + 1, i + self.w):
+                if r > 0 and k < len(self.room) and self.room[k] not in (-1, 0, r) and (k != i + 1 or k % self.w):
+                    self.touch[r].add(self.room[k]), self.touch[self.room[k]].add(r)
         self.doors = {}
         for n, d in enumerate(sorted(m["doors"], key=lambda d: (round(d["z"] / 3), d["x"])), 1):
             d["rooms"] = [self.room_at(d["x"] + s * d["nx"] * 0.6, d["z"] + s * d["nz"] * 0.6) for s in (-1, 1)]
@@ -188,6 +204,10 @@ class Plan:
         p = self.near(x, z, reach=0.8)
         return self.room[next(self._box(*p, 0, 0))] if p else 0
 
+    def same(self, a, b):
+        """两点在不在同一片里，不用过门就走得到。"""
+        return self.whole.get(self.room_at(*a)) == self.whole.get(self.room_at(*b))
+
     def spot(self, room, corner=""):
         """房间里的站位：角、边，或离墙最远的中间。"""
         cells = [self.xz(i) for i in self.rooms[room]]
@@ -205,7 +225,7 @@ class Plan:
                 j, n = i + step, 1
                 while n < 5 and 0 <= j < len(self.room) and not self.room[j]:
                     j, n = j + step, n + 1
-                if not (1 < n < 5 and 0 <= j < len(self.room)) or self.room[j] in (-1, room):
+                if not (1 < n < 5 and 0 <= j < len(self.room)) or self.room[j] == -1 or self.whole[self.room[j]] == self.whole[room]:
                     continue
                 a, b = self.xz(j), self.xz(i)
                 x, z = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
@@ -228,6 +248,7 @@ class Plan:
             if room in best:
                 continue
             best[room] = n
+            todo += [(n, x, path) for x in self.touch.get(room, ())]
             for g, cost in ((self.doors, 0), (self.windows, 1)):
                 for i, d in g.items():
                     if room in d["rooms"] and (g is self.doors or d["pass"]):
@@ -239,7 +260,7 @@ class Plan:
 
     def linked(self):
         """走得进去的房间；其余是墙外的空地。"""
-        return {r for d in self.doors.values() for r in d["rooms"]} | {self.room_at(*p) for p in self.rescue}
+        return set(self.rooms) - self.outside
 
     def exposed(self, p, opening=None):
         """站在 p 是不是在挨打的位置：任何门窗的框里，或者正对着 opening（要往里扔东西、开着就能朝外打的那一个）。"""
@@ -255,7 +276,7 @@ class Plan:
         return 0 <= deep < 6 and off < 0.55 + 0.3 * deep  # 门洞里看出来是个越远越宽的扇面
 
     def table(self):
-        side = lambda d: " - ".join(f"room{r}" if r else "outside" for r in d["rooms"])
+        side = lambda d: " - ".join(f"room{r}" if r > 0 and r not in self.outside else "outside" for r in d["rooms"])
         doors = [f"door{n} ({d['x']:.1f},{d['z']:.1f}) {side(d)}" + (" LOCKED" if "locked" in d["what"] else "") + through(d["flags"])
                  for n, d in self.doors.items()]
         doors += [f"window{n} ({d['x']:.1f},{d['z']:.1f}) {side(d)}" + ("" if len(d["pass"]) == 2 else " cannot be climbed" if not d["pass"] else f" climbs only from room{d['rooms'][0 if -1 in d['pass'] else 1]}") for n, d in self.windows.items()]
@@ -264,7 +285,7 @@ class Plan:
             if r not in linked:
                 continue  # 墙外走不进去的空地
             p = [self.xz(i) for i in cells]
-            rooms.append(f"room{r} x {min(a for a, _ in p):.1f}..{max(a for a, _ in p):.1f} z {min(b for _, b in p):.1f}..{max(b for _, b in p):.1f} {len(cells) * self.cell ** 2:.0f}m2")
+            rooms.append(f"room{r} x {min(a for a, _ in p):.1f}..{max(a for a, _ in p):.1f} z {min(b for _, b in p):.1f}..{max(b for _, b in p):.1f} {len(cells) * self.cell ** 2:.0f}m2" + (" open to " + " ".join(f"room{t}" for t in sorted(self.touch[r])) if self.touch[r] else ""))
         return "\n".join([f"MISSION: {self.title}"] + [f"GOAL: {self.goal}"] * bool(self.goal) + doors + rooms + [f"fence ({a:.1f},{b:.1f})-({c:.1f},{d:.1f}) {high:.1f}m high" + (" throw over it" if high < 3 else "") + through(flags) for a, b, c, d, flags, high in self.fences] + [f"extraction zone ({x:.1f},{z:.1f})" for x, z in self.rescue])
 
 
@@ -297,6 +318,7 @@ class Squad:
     def say(self, text):
         """一行一个人。返回 {队员号: 结果}；一个人的命令写错不影响别人。"""
         out, state = {}, {m["id"]: m for m in self.game.state()["me"]}
+        self.failed = {}  # 队员号 → 哪一步没成
         for line in filter(None, (t.strip() for t in text.splitlines())):
             if m := re.match(r"(?i)(sniper|hostage\s*(\d+))\s*:\s*(.+)", line):
                 try:
@@ -335,12 +357,14 @@ class Squad:
                     if not m[1] and steps and all(t.lower() in MODE or re.match(r"(?i)(look|strafe|face|drop)\b", t) for t in steps):
                         out[n] = self.game.now(i, self._steps(n, state[i], steps, False, now=True)) or "ok"
                         continue
+                    self.at_step, self.marks, orders = steps[0] if steps else "", ([], []), ""
                     orders = self._steps(n, state[i], steps, bool(m[1]), taken)
                     out[n] = self.game.order(i, orders, add=bool(m[1])) or "ok"
                 except KeyError as e:
                     out[n] = f"no trooper {e.args[0]}"
                 except (Refused, ValueError) as e:
-                    out[n] = str(e) + (self._why(state[i], orders, m[1]) if str(e) == "cannot walk there" else "")
+                    why = str(e) + (self._why(state[i], orders, m[1]) if str(e).startswith("cannot walk there") else "")
+                    out[n] = self.failed[n] = self._broke(why, bool(m[1]))
         for n, hint in self.hints.items():  # 玩家看瞄准线就知道，这里得说出来
             if n in out:
                 out[n] = hint if out[n] == "ok" else f"{out[n]}; {hint}"
@@ -372,6 +396,17 @@ class Squad:
             return self.game.ask("sniper", "watch", *n)
         raise ValueError("the sniper can be told: fire, aim 212, watch x z")
 
+    def _broke(self, why, add):
+        """一步没成：说清是写的哪一步、这一行还剩什么。"""
+        step = self.at_step
+        if at := re.search(r" at step \[(.*?)\]", why):  # 插件退回的是编出来的某一段指令，换回它写的那一步
+            marks, out = self.marks
+            ends = [k for k, _ in marks[1:]] + [len(out)]
+            step = next((s for (k, s), end in zip(marks, ends) for o in out[k:end] for piece in o.split(";") if piece.strip() == at[1].strip()), step)
+            why = why.replace(at[0], "")
+        why = why.replace("; order cancelled, he stands still", "")
+        return f"FAILED at step '{step}': {why}. " + ("The steps before it were added, it and the rest were not" if add else "His whole line was dropped, he has NO orders")
+
     def _steps(self, n, me, steps, add, taken=(), now=False):
         plan, out, opened, state = self.plan, [], set(), None
         at = (me["ex"], me["ez"]) if add else (me["x"], me["z"])
@@ -382,7 +417,11 @@ class Squad:
                 each += [("strafe " if compass(m[2].upper()) else "face ") + m[2], m[1] + (m[3] or "")]
             else:
                 each.append(step)
+        marks = []  # (out 的下标, 写的那一步)
+        self.marks = marks, out
         for step in each:
+            self.at_step = step
+            marks.append((len(out), step))
             code = ""
             if m := re.match(r"(?i)(.+?)\s+on\s+([A-D]|clear)$", step):  # kick door3 on A
                 step, code = m[1], "clear" if m[2].lower() == "clear" else m[2].upper()
@@ -390,6 +429,21 @@ class Squad:
                     out.append("wait " + code)
                     code = ""
             words = re.sub(r"(?i)\b(door|window|room)\s*(\d+)", r"\1\2", step).split()
+            stand = hand = None
+            if words and words[0].lower() in THROW:  # flash door3 right | frag 212 | smoke 3 4 from 1 2
+                low = [w.lower() for w in words]
+                if "from" in low:
+                    k = low.index("from")
+                    try:
+                        stand = float(words[k + 1]), float(words[k + 2])
+                    except (IndexError, ValueError):
+                        raise ValueError("write 'from x z'")
+                    del words[k:k + 3]
+                hand = next((w.lower() for w in words if w.lower() in ("left", "right")), None)
+                nums = [w for w in words[1:] if re.fullmatch(r"-?\d+(?:\.\d+)?", w)]
+                if len(nums) == 1:  # 一个数是敌人编号：往他现在的位置扔
+                    who = self._seen(nums[0])
+                    words[words.index(nums[0]):words.index(nums[0]) + 1] = ["%.2f" % who["x"], "%.2f" % who["z"]]
             verb, rest = words[0].lower(), [w.lower() for w in words[1:]]
             if code and verb in ("to", "extract"):
                 steps_ = self._steps(n, {"ex": at[0], "ez": at[1]}, [step], True, taken)
@@ -495,21 +549,42 @@ class Squad:
                 shut = closed(gate)
                 after = gate and not gate["pane"] and not gate.get("cut") and gate["id"] in opened
                 via = gate if shut else None  # 没绑门的投掷，游戏不会替他开门：东西砸在门上弹回脚下
-                if not via and not after:  # 脚下扔不到就挪到最近一处扔得到的地方；墙头、栅栏门、开着的门都算扔得到
-                    spots = [at] + sorted((p for i in plan._box(*at, 3, 3) if plan.free[i] and plan.room[i] == plan.room_at(*at) for p in [plan.xz(i)] if math.dist(p, at) > 0.5), key=lambda p: math.dist(p, at))[:160]  # 挪不到半米的路，游戏当他没动，后面的动作次序会反
-                    can = lambda ps: self.game.ask("toss", self.people[n], *(f"{v:.2f}" for v in (*to, *(v for p in ps for v in p))))["toss"]
-                    ok = can(spots)
-                    rank = [i for open_ in (False, True) for w in ((1, 3), (2,)) for i, v in enumerate(ok) if v in w and plan.exposed(spots[i], gate) == open_]  # 不站门洞的排前面
-                    good = next((i for i in rank[:20] if all(can([(spots[i][0] + a, spots[i][1] + b) for a, b in ((0.08, 0), (-0.08, 0), (0, 0.08), (0, -0.08))]))), rank[0] if rank else None)  # 落脚差几厘米也得扔得到； 绕着墙角扔（2）容易碰墙弹回来，排后面
+                can = lambda ps: self.game.ask("toss", self.people[n], *(f"{v:.2f}" for v in (*to, *(v for p in ps for v in p))))["toss"]
+                sturdy = lambda p: all(can([(p[0] + a, p[1] + b) for a, b in ((0.08, 0), (-0.08, 0), (0, 0.08), (0, -0.08))]))  # 落脚差几厘米也得扔得到
+                sides = {h: self._beside(gate, h) for h in ("left", "right")} if gate else {}
+                bare = lambda p: plan.exposed(p, gate)
+                def refuse(why):  # 任何情况都不在门洞里、门口正对面扔：做不到就说清还能怎么扔
+                    into = [f"{k}{i}" for k, g in (("door", plan.doors), ("window", plan.windows)) for i, d in g.items() if plan.room_at(*to) in d["rooms"]]
+                    raise ValueError(f"{why}. Nobody throws from inside a doorway or square in front of it. What works: "
+                                     + ("go beside " + " / ".join(into[:4]) + f" and write '{verb} {into[0]} left|right', " if into else "")
+                                     + "or 'from x z' with a covered spot, or throw at another point")
+                spot = None
+                if stand or hand:  # 站哪是它定的
+                    if hand and not gate:
+                        refuse("left/right needs a door or window to stand beside")
+                    spot = stand or sides[hand]
+                    if bare(spot):
+                        refuse(f"({spot[0]:.1f},{spot[1]:.1f}) is in front of an opening")
+                    if not via and not after and not can([spot])[0]:
+                        refuse(f"it cannot be thrown to ({to[0]:.1f},{to[1]:.1f}) from ({spot[0]:.1f},{spot[1]:.1f})")
+                elif via or after:  # 开门扔（或计划里前面已经开了）：贴在近的那一侧门边
+                    if math.dist(at, (gate["x"], gate["z"])) > 1.5 or bare(at):
+                        spot = min((p for p in sides.values() if not bare(p)), key=lambda p: math.dist(p, at), default=None)
+                        if spot is None:
+                            refuse(f"there is no room to stand beside {'window' if gate['pane'] else 'door'} at ({gate['x']:.1f},{gate['z']:.1f}) on this side")
+                else:  # 开着的门、墙头、空地：门两侧和脚下优先，人不动就能扔最好；都不行才在屋里另找一处有掩护的
+                    near = [at] + [p for p in sides.values() if math.dist(p, at) > 0.5]  # 挪不到半米的路，游戏当他没动，后面的动作次序会反
+                    rest_ = sorted((p for i in plan._box(*at, 3, 3) if plan.free[i] and plan.room[i] > 0 and plan.whole[plan.room[i]] == plan.whole.get(plan.room_at(*at)) for p in [plan.xz(i)] if math.dist(p, at) > 0.5), key=lambda p: math.dist(p, at))[:160]
+                    first = [p for p, v in zip(near, can(near)) if v and not bare(p)]
+                    ok = can(rest_)
+                    later = [rest_[i] for w in ((1, 3), (2,)) for i, v in enumerate(ok) if v in w and not bare(rest_[i])]  # 绕着墙角扔（2）容易碰墙弹回来，排后面
+                    good = next((p for p in first + later[:20] if sturdy(p)), next(iter(first + later), None))
                     if good is None:
-                        raise ValueError(f"{verb}: cannot be thrown there from around ({at[0]:.1f},{at[1]:.1f})")
-                    if plan.exposed(spots[good], gate):
-                        self.hints[n] = "the only place to throw from is in front of an opening, he is exposed there: throw through a door from beside it instead"
-                    if good:
-                        at = spots[good]
-                        out.append("go %.2f %.2f" % at)
-                elif not (gate["pane"] and via) and (math.dist(at, (gate["x"], gate["z"])) > 1.5 or plan.exposed(at, gate)):  # 隔门扔：贴在门侧开门、侧着抛进去
-                    at = self._beside(gate, "left")
+                        refuse(f"{verb}: no covered place near ({at[0]:.1f},{at[1]:.1f}) can reach ({to[0]:.1f},{to[1]:.1f})")
+                    if good != at:
+                        spot = good
+                if spot:
+                    at = spot
                     out.append("go %.2f %.2f" % at)
                 out.append(mark + "throw %d %.2f %.2f" % (slot, *to) + (f" {via['id']}" if via else f" {gate['id']} 1" if after else ""))
             elif verb == "enter":
@@ -571,7 +646,7 @@ class Squad:
                 state = state or self.game.state()
                 who = self._seen(xz[0]) if xz else min((p for p in state["seen"] if not p["down"] and WHO[PERSON[verb]](p)), key=lambda p: math.dist(at, (p["x"], p["z"])), default=None)
                 if not who:
-                    raise ValueError(f"nobody in sight to {verb}")
+                    raise ValueError(f"nobody in sight to {verb}" + (" (arrest and secure need him in view: send that line after resume(), once you see him, it is accepted while the clock runs)" if verb in ("arrest", "secure") else ""))
                 if verb == "follow" and any(o.endswith(f"act 44 {who['id']}") for o in out):
                     continue  # 松绑以后自己就会跟着
                 at = plan.near(who["x"], who["z"]) or (who["x"], who["z"])
@@ -620,7 +695,7 @@ class Squad:
         for s in (-1, 1):
             p = next(filter(None, (self.plan.near(d["x"] + s * d["nx"] * o, d["z"] + s * d["nz"] * o, reach=0.6 if o < 1 else 0.3) for o in (0.7, 1.0, 1.3))), None)
             far = self._far(at, p) if p else math.inf
-            far += 8 * (bool(p) and self.plan.room_at(*p) != self.plan.room_at(*at))  # 要先穿门才到得了的那一侧，绕得不多就不选
+            far += 8 * (bool(p) and not self.plan.same(p, at))  # 要先穿门才到得了的那一侧，绕得不多就不选
             if best is None or far < best[0]:
                 best = far, s, p
         return {**d, "side": best[1], "stand": best[2] or (d["x"], d["z"]), "in": d["rooms"][0 if best[1] == 1 else 1], "pane": pane}

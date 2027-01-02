@@ -1242,7 +1242,9 @@ static string carry(void* h, string text) {
     return add.empty() ? text : text + ";" + add;
 }
 
+static string at_step;  // 正在编哪一段，出错时告诉对面
 static string order(void* h, bool fresh, const string& text) {  // text：用 ; 隔开的步骤
+    at_step.clear();
     if (at<int>(h, F.editMode)) return "the player is drawing his path";
     if (fresh) {
         V3 p = at<V3>(h, F.pos);
@@ -1270,6 +1272,7 @@ static string order(void* h, bool fresh, const string& text) {  // text：用 ; 
         std::istringstream in(step);
         string verb;
         if (!(in >> verb)) continue;
+        at_step = step;
         code_ = 0;
         if (verb[0] == '@') {  // @A act …：走到、准备好，等口令再做
             code_ = verb == "@clear" ? 5 : verb.size() == 2 && verb[1] >= 'A' && verb[1] <= 'D' ? verb[1] - 'A' + 1 : 0;
@@ -1746,6 +1749,7 @@ static void handle(Peer* p, const string& line) {
         if (verb == "now") asked[id] = frames;
         string r = verb == "now" ? order_now(h, rest) : order(h, verb == "new", verb == "new" && !rest.empty() ? carry(h, rest) : rest);
         if (r.rfind("ok ", 0) == 0) return answer(p, tag, "", ",\"note\":" + quote(r.c_str() + 3));
+        if (!r.empty() && verb != "now" && !at_step.empty()) r += " at step [" + at_step + "]";
         if (!r.empty() && verb == "new") order(h, true, ""), r += "; order cancelled, he stands still";  // 不留半截命令
         else if (!r.empty() && verb == "add") r += "; the steps before it are queued";
         return answer(p, tag, r);
