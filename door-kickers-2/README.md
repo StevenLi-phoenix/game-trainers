@@ -37,7 +37,9 @@ python squad.py log                          # 从开局到现在的战报
 python game.py stop
 ```
 
-进关前选人、换装备：`prep 2` 停在部署界面，再用 `pick`、`shelf`、`equip`、`deploy`。运行 `squad.py help` 会列出全部命令和步骤。
+进关前选人、换装备：`prep 2` 停在部署界面，再用 `pick`、`shelf`、`equip`、`deploy`；花星星解锁配件用 `unlock`，小队学说用 `doctrine`，队员升级用 `upgrade`。
+
+进关后全队默认停步射击（看见敌人先站住打完再走）；关着的门前扔投掷物时，人站在门侧开门扔进去。运行 `squad.py help` 会列出全部命令和步骤。
 
 写成程序，两个控制者同时指挥：
 

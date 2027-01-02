@@ -39,7 +39,8 @@ GameGUI::sDeploySlot::IsOurs TrooperPassesDeployConstraints GameGUI::Deploy_GetN
 ActionWP_Client::GetDefaultAction ActionWP_Client::OnChangeAction BitPacker::WriteBits AI::CanSniperSeeCommon Human_Client::BaseConcealment
 ActionWP_Client::GetDefinitionFromEquipment Roster::Squad::HasDoctrineSkillCapability Inventory::GetNameForEnum Customize_GetEquipmentListItems
 UnlockedSaves::GetUnlockCost EquipItemToInventory Roster::GetSquadForTrooper Roster::Save Roster::m_squads Wall_Client::Type Drapes_Client::Type Timebomb_Client::Type
-DestroyableTarget_Client::Type Interactible_Client::Type MountedWeapon_Client::Type ExplosiveCharge_Client::Type SniperPosition_Client::Type Human_Client::TakeDamage Human_CanJump Cover_GetCoverSegments12 AI::Human_CanSee2D Projectile_Client::Type Projectile_Client::Net_ReceiveEvent""".split()
+DestroyableTarget_Client::Type Interactible_Client::Type MountedWeapon_Client::Type ExplosiveCharge_Client::Type SniperPosition_Client::Type Human_Client::TakeDamage Human_CanJump Cover_GetCoverSegments12 AI::Human_CanSee2D Projectile_Client::Type Projectile_Client::Net_ReceiveEvent
+GetAvailableStars UnlockedSaves::Unlock ObjectLibrary::GetUnitRank g_pObjectLibrary""".split() + ["List<StaticString<48> >::Add"]  # 最后这个名字里带空格
 
 k = C.WinDLL("kernel32", use_last_error=True)
 k.OpenProcess.restype = W.HANDLE

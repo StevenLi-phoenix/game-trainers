@@ -46,7 +46,8 @@ LOOK
 STATE
   run walk crouch stand silent loud sync unsync cautious bold
       run = sprint, he does not fire until he walks again: never run past enemies, they stay behind him and shoot him in the back
-      silent = hold fire until fire/volley/code; sync = keep pace with the others; cautious = stop when an enemy shows up
+      silent = hold fire until fire/volley/code; sync = keep pace with the others
+      cautious (on at every start) = stop and shoot when an enemy is in sight, then walk on; bold = keep walking while shooting
   disguise     undercover troopers hide their guns
 PEOPLE, OBJECTIVES  (no id = the nearest)
   secure [id]     untie a hostage, he then follows; follow, unfollow, sendout [id]; arrest [id]; persuade [id]     a civilian points out enemies; scatter [id]
@@ -239,6 +240,19 @@ class Plan:
     def linked(self):
         """走得进去的房间；其余是墙外的空地。"""
         return {r for d in self.doors.values() for r in d["rooms"]} | {self.room_at(*p) for p in self.rescue}
+
+    def exposed(self, p, opening=None):
+        """站在 p 是不是在挨打的位置：任何门窗的框里，或者正对着 opening（要往里扔东西、开着就能朝外打的那一个）。"""
+        def where(d):  # 离中线多远、离墙面多远
+            x, z = p[0] - d["x"], p[1] - d["z"]
+            return abs(z * d["nx"] - x * d["nz"]), x * d["nx"] + z * d["nz"]
+        if any(off < 0.6 and abs(deep) < 1.0 for off, deep in map(where, [*self.doors.values(), *self.windows.values()])):
+            return True
+        if not opening:
+            return False
+        off, deep = where(opening)
+        deep *= opening["side"]
+        return 0 <= deep < 6 and off < 0.55 + 0.3 * deep  # 门洞里看出来是个越远越宽的扇面
 
     def table(self):
         side = lambda d: " - ".join(f"room{r}" if r else "outside" for r in d["rooms"])
@@ -467,23 +481,37 @@ class Squad:
                     to = self._inside(door, 2.0)
                 else:
                     raise ValueError(f"{verb} where?")
-                shut = door and len(xz) != 2 and door["id"] not in opened and not door.get("cut") and (door["pane"] or self._shut(door))
-                after = door and len(xz) != 2 and not door["pane"] and not door.get("cut") and door["id"] in opened
-                via = door if shut and door["pane"] else None
+                def closed(d):
+                    return d and not d.get("cut") and d["id"] not in opened and (d["pane"] or self._shut(d))
+                gate = door  # 要隔着扔的那扇门或窗
+                if len(xz) == 2:  # 坐标在一扇门后面、人就在门边：也按隔着这扇门扔来办
+                    def behind(d):
+                        a = (at[0] - d["x"]) * d["nx"] + (at[1] - d["z"]) * d["nz"]
+                        x, z = to[0] - d["x"], to[1] - d["z"]
+                        deep = x * d["nx"] + z * d["nz"]
+                        return a * deep < 0 and abs(deep) < 4 and abs(z * d["nx"] - x * d["nz"]) < 0.6 + 0.5 * abs(deep) and math.dist(at, (d["x"], d["z"])) < 1.6
+                    d = min(filter(behind, plan.doors.values()), key=lambda d: math.dist(at, (d["x"], d["z"])), default=None)
+                    gate = self._gap(d, at) if d else None
+                shut = closed(gate)
+                after = gate and not gate["pane"] and not gate.get("cut") and gate["id"] in opened
+                via = gate if shut else None  # 没绑门的投掷，游戏不会替他开门：东西砸在门上弹回脚下
                 if not via and not after:  # 脚下扔不到就挪到最近一处扔得到的地方；墙头、栅栏门、开着的门都算扔得到
                     spots = [at] + sorted((p for i in plan._box(*at, 3, 3) if plan.free[i] and plan.room[i] == plan.room_at(*at) for p in [plan.xz(i)] if math.dist(p, at) > 0.5), key=lambda p: math.dist(p, at))[:160]  # 挪不到半米的路，游戏当他没动，后面的动作次序会反
                     can = lambda ps: self.game.ask("toss", self.people[n], *(f"{v:.2f}" for v in (*to, *(v for p in ps for v in p))))["toss"]
                     ok = can(spots)
-                    rank = [i for w in ((1, 3), (2,)) for i, v in enumerate(ok) if v in w]
+                    rank = [i for open_ in (False, True) for w in ((1, 3), (2,)) for i, v in enumerate(ok) if v in w and plan.exposed(spots[i], gate) == open_]  # 不站门洞的排前面
                     good = next((i for i in rank[:20] if all(can([(spots[i][0] + a, spots[i][1] + b) for a, b in ((0.08, 0), (-0.08, 0), (0, 0.08), (0, -0.08))]))), rank[0] if rank else None)  # 落脚差几厘米也得扔得到； 绕着墙角扔（2）容易碰墙弹回来，排后面
-                    if good is None and shut:
-                        via = door  # 只能走门：他自己开了门再扔
-                    elif good is None:
+                    if good is None:
                         raise ValueError(f"{verb}: cannot be thrown there from around ({at[0]:.1f},{at[1]:.1f})")
-                    elif good:
+                    if plan.exposed(spots[good], gate):
+                        self.hints[n] = "the only place to throw from is in front of an opening, he is exposed there: throw through a door from beside it instead"
+                    if good:
                         at = spots[good]
                         out.append("go %.2f %.2f" % at)
-                out.append(mark + "throw %d %.2f %.2f" % (slot, *to) + (f" {via['id']}" if via else f" {door['id']} 1" if after else ""))
+                elif not (gate["pane"] and via) and (math.dist(at, (gate["x"], gate["z"])) > 1.5 or plan.exposed(at, gate)):  # 隔门扔：贴在门侧开门、侧着抛进去
+                    at = self._beside(gate, "left")
+                    out.append("go %.2f %.2f" % at)
+                out.append(mark + "throw %d %.2f %.2f" % (slot, *to) + (f" {via['id']}" if via else f" {gate['id']} 1" if after else ""))
             elif verb == "enter":
                 if len(xz) == 2:
                     at = self._apart(tuple(xz), taken)
@@ -603,15 +631,15 @@ class Squad:
         return self._gap(min(near, key=lambda d: math.dist(at, (d["x"], d["z"]))), at) if near else None
 
     def _beside(self, d, hand):
-        """面朝门时的左边或右边，让开门洞。"""
+        """面朝门时的左边或右边，让开门洞；这一侧没地方站就换另一侧。"""
         s = d["side"]
-        k = (1 if hand == "left" else -1) * -s
-        tx, tz = (0, -k) if d["nx"] else (k, 0)
         x, z = d["x"] + s * d["nx"] * 0.55, d["z"] + s * d["nz"] * 0.55
-        for off in (0.85, 0.7, 1.0, 1.15, 0.5):
-            p = self.plan.near(x + tx * off, z + tz * off, reach=0.2)
-            if p:
-                return p
+        for k in ((1 if hand == "left" else -1) * -s, (1 if hand == "left" else -1) * s):
+            tx, tz = (0, -k) if d["nx"] else (k, 0)
+            for off in (0.85, 0.7, 1.0, 1.15):
+                p = self.plan.near(x + tx * off, z + tz * off, reach=0.2)
+                if p:
+                    return p
         return self.plan.near(x, z, reach=1) or (x, z)
 
     def _inside(self, d, deep):
@@ -863,11 +891,12 @@ def skip_tutorials(g):
 
 
 def begin(g):
-    """部署完，停在 0 秒。"""
+    """部署完，停在 0 秒。全队默认停步射击（看见敌人先站住打完再走），和玩家按快捷键一样。"""
     g.ask("deploy")
     time.sleep(1)
     for m in g.state()["me"]:  # 游戏会把这关上次的计划自动画回来，先清掉
         g.order(m["id"], "")
+    g.ask("roe", "wait", 1)
     return g
 
 
@@ -898,8 +927,13 @@ def pick(g, team):
 def lineup(g):
     """部署界面：能站的位置、能带的人。"""
     b = g.ask("barracks")
+    try:
+        shop, book = g.ask("shelf", 0, 1), g.ask("doctrine")
+        money = [f"to spend: {shop['stars']} stars (shelf, unlock), {book['points']} doctrine points (doctrine), {shop['honors']} battle honors (upgrade)"]
+    except Refused:
+        money = []
     return "\n".join([f"up to {b['limit'] // 100} troopers"] + [f"spot {i} ({p['x']:.1f},{p['z']:.1f})" + (f" {b['people'][p['who']]['name']}" if p["who"] >= 0 else "") for i, p in enumerate(b["places"], 1)]
-                     + [f"{p['name']} {p['class']} {p['gun']}" + (f" (counts as {p['cost'] / 100:g})" if p["cost"] != 100 else "") for p in b["people"]])
+                     + [f"{p['name']} {p['class']} {p['gun']}" + (f" (counts as {p['cost'] / 100:g})" if p["cost"] != 100 else "") for p in b["people"]] + money)
 
 
 SLOTS = {"primary": 1, "sight": 2, "ammo": 3, "muzzle": 4, "secondary": 5, "sight2": 6, "ammo2": 7, "muzzle2": 8, "helmet": 9, "nvg": 10, "armor": 11, "pouch1": 12, "pouch2": 13, "gear1": 14, "gear2": 15, "gear3": 16,
@@ -914,33 +948,70 @@ def soldier(g, who):
     return j
 
 
+def _price(stars, honors):
+    return f" (locked: {stars} stars)" if stars else f" (locked: {honors} battle honors)" if honors else ""
+
+
 def shelf(g, who, slot=None):
-    """部署时这个人某一格能换什么；不写格子就列全部。"""
-    out = []
+    """部署时这个人某一格能换什么；不写格子就列全部。带价的要先 unlock。"""
+    out, have = [], ""
     for name, i in SLOTS.items():
         if slot in (None, name):
-            items = g.ask("shelf", soldier(g, who), i)["items"]
-            if items:
-                out.append(f"{name}: " + ", ".join(n + (f" (unlocks for {c} stars)" if c else "") for n, c in items if n))
-    return "\n".join(out)
+            r = g.ask("shelf", soldier(g, who), i)
+            have = f"to spend: {r['stars']} stars, squad battle honors {r['honors']}"
+            if r["items"]:
+                out.append(f"{name}: " + ", ".join(n + _price(s, h) for n, s, h in r["items"] if n))
+    return "\n".join(out + [have])
 
 
-def equip(g, who, slot, item):
-    """换装备，和装备界面里点它一样，记在存档副本里。"""
+def _redeploy(g, who=None):
+    """已经站在场上的人重新上场，新装备、新本事才带得上。who 不写就是全体。"""
+    for i, p in enumerate(g.ask("barracks")["places"]):
+        if p["who"] >= 0 and who in (None, p["who"]):
+            g.ask("assign", i, -1)
+            g.ask("assign", i, p["who"])
+
+
+def equip(g, who, slot, item, verb="equip"):
+    """换装备，和装备界面里点它一样，记在存档副本里。verb="unlock"：先花星星或战功解锁，再换上。"""
     if slot not in SLOTS:
         raise ValueError("slots: " + ", ".join(SLOTS))
     j = soldier(g, who)
-    g.ask("equip", j, SLOTS[slot], item)
-    for i, p in enumerate(g.ask("barracks")["places"]):
-        if p["who"] == j:  # 已经站在场上的人重新上场，新装备才带得上
-            g.ask("assign", i, -1)
-            g.ask("assign", i, j)
+    g.ask(verb, j, SLOTS[slot], item)
+    _redeploy(g, j)
+
+
+def upgrade(g, who, name=None):
+    """队员升级，一项花一点小队战功；不写名字就只看。"""
+    j = soldier(g, who)
+    if name:
+        g.ask("upgrade", j, name)
+        _redeploy(g, j)
+    r = g.ask("upgrade", j)
+    return f"squad battle honors {r['honors']}, {who} can take {r['limit']}: " + ", ".join(n + (" (has it)" if owned else "") for n, owned in r["items"])
+
+
+def doctrine(g, name=None):
+    """出场小队的学说，一级花一点；不写名字就只看。"""
+    if name:
+        g.ask("doctrine", name)
+        _redeploy(g)
+    r = g.ask("doctrine")
+    items = [(n + (f" {has}/{top}" if top > 1 else ""), has, why) for n, has, top, why in r["items"]]
+    out = [f"squad level {r['level']}, {r['points']} doctrine points to spend"]
+    for label, names in (("taken", [n for n, has, why in items if has]), ("can take", [n for n, has, why in items if not why]),
+                         ("locked", [f"{n} ({why})" for n, has, why in items if why and not has and why != "no points left"]),
+                         ("later, no points now", [n for n, has, why in items if why == "no points left" and not has])):
+        if names:
+            out.append(f"{label}: " + ", ".join(names))
+    return "\n".join(out)
 
 
 CLI = """squad.py missions    single missions in order: number, stars, which packs are locked
 squad.py skip-tutorials    record the tutorial missions as won (3 stars) in the save copy
 squad.py enter 1 [Support Assault ...]    enter mission 1 and deploy, stops at 0 s
 squad.py prep 1    stop at deployment: lineup, then pick NAME[@spot] ..., shelf NAME [slot], equip NAME slot ITEM, deploy
+squad.py unlock NAME slot ITEM | upgrade NAME [UPGRADE] | doctrine [NODE]    at deployment: spend stars, battle honors, doctrine points
 squad.py map | report | log [DEBUG|INFO|WARN|ERROR] | gear | spot door3 | cover room2 from door3
 squad.py say "1: to door3 left, kick" ["2: ..."] | code A | pause | resume | restart
 squad.py camera auto | off | 2"""
@@ -958,6 +1029,12 @@ def main(a):
         print(shelf(Game("lead"), *rest))
     elif what == "equip":
         equip(Game("lead"), rest[0], rest[1], " ".join(rest[2:]))
+    elif what == "unlock":
+        equip(Game("lead"), rest[0], rest[1], " ".join(rest[2:]), "unlock")
+    elif what == "upgrade":
+        print(upgrade(Game("lead"), *rest))
+    elif what == "doctrine":
+        print(doctrine(Game("lead"), " ".join(rest) or None))
     elif what == "deploy":
         begin(Game("lead"))
     elif what == "missions":

@@ -107,6 +107,10 @@ typedef bool (*CanSee)(const V2* from, const V2* to);
 typedef bool (*CanJump)(V2* from, V2* way, float reach, V2* land);
 typedef bool (*Locked)(void* client, void* bundle);
 typedef bool (*Done)();
+typedef int (*Stars)();
+typedef void (*Buy)(void* name, int stars);
+typedef int* (*RankOf)(void* library, void* unit, int xp);
+typedef int (*ListAdd)(void* list, void* name);
 
 static struct {
     StartEdit start; FinishEdit finish; DeleteFrom cut; AddTo add; Notify notify;
@@ -117,6 +121,7 @@ static struct {
     void **client, **server, **common, **gui, **potential;
     void **tHuman, **tDoor, **tWindow, **tAction, **tZone, **tWall, **tDrapes, **tBomb, **tShot, **tTarget, **tSwitch, **tMount, **tCharge, **tSniper;
     void* squads;
+    Stars stars; Buy buy; RankOf rank; ListAdd listadd; void** library;
 } G;
 
 static struct {
@@ -134,6 +139,8 @@ static struct {
     int shotOwner, shotGear, camMoves, camera, camPos, camReal, camAngles, camPush, camFov, camAspect, camMin, camBounds, camPitch, wheelStart, wheelLength, speed, defuse, defuseAll, defuseLeft, dmgWeapon, dmgOwner, dmgFrom, dmgDir, dmgCrit, dmgArmor, dmgBroke, dmgShield, dmgType;
     int snTarget, snHit, snCover, snAim, snReload, snData, snFrom;
     int bundles, bundleType, bundleUnlock, bundleMaps, bundleHidden, mapHash;
+    int unlockCost, honors, squadUnit, learned, owned, stats, upgraded, classUpgrades, classLimit, units, unitName, unitTree, unitPoints, unitSize,
+        nodeName, nodeLevels, nodeRank, nodeParentCount, nodeParents, nodeSize;
 } F;
 
 static void load_game() {
@@ -194,6 +201,11 @@ static void load_game() {
     G.cover = fn<CoverOf>("Cover_GetCoverSegments12");
     G.cansee = fn<CanSee>("AI::Human_CanSee2D");
     G.squads = fn<void*>("Roster::m_squads");
+    G.stars = fn<Stars>("GetAvailableStars");
+    G.buy = fn<Buy>("UnlockedSaves::Unlock");
+    G.rank = fn<RankOf>("ObjectLibrary::GetUnitRank");
+    G.listadd = fn<ListAdd>("List<StaticString<48> >::Add");
+    G.library = fn<void**>("g_pObjectLibrary");
     G.tWall = fn<void**>("Wall_Client::Type");
     G.tDrapes = fn<void**>("Drapes_Client::Type");
     G.tBomb = fn<void**>("Timebomb_Client::Type");
@@ -252,6 +264,12 @@ static void load_game() {
     O(snAim, "SniperPosition_Client.m_aimStartTime"); O(snReload, "SniperPosition_Client.m_reloadTime"); O(snData, "SniperPosition_Client.data"); O(snFrom, "SniperPosition_Client.m_shotPosition");
     O(mapHash, "Map.m_xmlHash"); O(bundles, "GameClient.m_mapBundles"); O(bundleType, "GameClient::sMapBundle.type"); O(bundleUnlock, "GameClient::sMapBundle.unlockedBy");
     O(bundleMaps, "GameClient::sMapBundle.mapIndices"); O(bundleHidden, "GameClient::sMapBundle.hideInUI");
+    O(unlockCost, "Equipment_Template.unlockCost"); O(honors, "Roster::Squad.battleHonors"); O(squadUnit, "Roster::Squad.unit"); O(learned, "Roster::Squad.doctrine");
+    O(owned, "Roster::Squad.unlockedEquipment"); O(stats, "Roster::Squad.squadStats"); O(upgraded, "Roster::Trooper.upgrades");
+    O(classUpgrades, "ArmyOrg::TrooperClass.upgrades"); O(classLimit, "ArmyOrg::TrooperClass.maxUpgradeable");
+    O(units, "ObjectLibrary.m_units"); O(unitName, "ArmyOrg::Unit.name"); O(unitTree, "ArmyOrg::Unit.doctrine"); O(unitPoints, "ArmyOrg::Unit.doctrinePointsPerSquadLevel"); O(unitSize, "sizeof.ArmyOrg::Unit");
+    O(nodeName, "ArmyOrg::DoctrineNodeRef.name"); O(nodeLevels, "ArmyOrg::DoctrineNodeRef.numLevels"); O(nodeRank, "ArmyOrg::DoctrineNodeRef.minSquadLevel");
+    O(nodeParentCount, "ArmyOrg::DoctrineNodeRef.numParents"); O(nodeParents, "ArmyOrg::DoctrineNodeRef.parents"); O(nodeSize, "sizeof.ArmyOrg::DoctrineNodeRef");
     O(pfW, "Pathfinder.m_width"); O(pfH, "Pathfinder.m_height"); O(pfCells, "Pathfinder.m_cellFlags");
     if (num("sizeof.sActionWP") != sizeof(Act) || num("sActionWP.slot") != offsetof(Act, slot) || num("sActionWP.wpIndex") != offsetof(Act, index)) cfg_bad = true;
 }
@@ -774,8 +792,25 @@ static string assign(int place, int person) {  // 和把头像拖到位置上一
     return "";
 }
 
-// 换装备：列表和装备界面一样，没解锁的标出要几颗星
-static string shelf(void* trooper, int slot, const char* want) {
+// 换装备：列表和装备界面一样，没解锁的标出要几颗星、几点战功
+// 游戏里的定长字符串（48 个字 + 散列），解锁表和学说表里存的就是它
+struct Name48 { char text[48]; unsigned hash; };
+static Name48 name48(const char* p) {
+    Name48 n{};
+    strncpy(n.text, p, 47);
+    unsigned h = 0x811c9dc5;
+    for (const char* c = n.text; *c; c++) h = (h ^ (u8)*c) * 0x1000193;
+    n.hash = h;
+    return n;
+}
+static int listed(const void* list, unsigned hash) {  // 这张表里同名的有几条
+    int n = 0;
+    for (int i = 0; i < at<int>(list, 0x10); i++)
+        if (at<unsigned>(at<u8*>(list, 8) + i * sizeof(Name48), 48) == hash) n++;
+    return n;
+}
+
+static string shelf(void* trooper, int slot, const char* want, bool buy) {
     static void* items[2048];
     struct { int cap; void** data; int n; bool fixed; } list{2048, items, 0, true};
     const char* name = G.slotname(slot);
@@ -787,18 +822,110 @@ static string shelf(void* trooper, int slot, const char* want) {
     for (int i = 0; i < list.n; i++) {
         int stars = 0, honors = 0;
         const char* id = at<char*>(items[i], F.eqName + (int)num("HashedString.str"));
-        G.price(items[i], G.squad(trooper), &stars, &honors);
+        void* squad = G.squad(trooper);
+        G.price(items[i], squad, &stars, &honors);
         if (want) {
             if (strcmp(id ? id : "", want)) continue;
-            if (stars || honors) return "locked, needs " + std::to_string(stars + honors) + (stars ? " stars" : " battle honors");
+            if (!buy && (stars || honors)) return "locked, costs " + std::to_string(stars ? stars : honors) + (stars ? " stars" : " battle honors") + " (unlock it first)";
+            if (stars > G.stars()) return "costs " + std::to_string(stars) + " stars, only " + std::to_string(G.stars()) + " left";
+            if (honors > at<int>(squad, F.honors)) return "costs " + std::to_string(honors) + " battle honors, the squad has " + std::to_string(at<int>(squad, F.honors));
             G.equip(items[i], slot, (u8*)trooper + F.kit);
+            if (buy && stars && at<unsigned>(items[i], F.unlockCost)) G.buy((u8*)items[i] + F.eqName, stars);  // 和“解锁”按钮确认以后做的一样
+            else if (buy && honors) {
+                Name48 n = name48(id);
+                at<int>(squad, F.honors) -= honors;
+                if (!listed((u8*)squad + F.owned, n.hash)) G.listadd((u8*)squad + F.owned, &n);
+            }
             G.save();
             return "";
         }
         s += (s.empty() ? "[" : ",[") + quote(id);
-        put(s, ",%d]", stars + honors);
+        put(s, ",%d,%d]", stars, honors);
     }
     return want ? "it does not fit this slot" : "ok " + s;
+}
+// 队员升级：兵种给几项，最多选几项，一项花一点小队战功
+static string upgrade(void* trooper, const char* want, string& out) {
+    u8* kind = (u8*)G.tclass(0, (u8*)trooper + F.cls);
+    u8* squad = (u8*)G.squad(trooper);
+    if (!kind || !squad) return "no class";
+    u8* have = (u8*)trooper + F.upgraded;
+    int honors = at<int>(squad, F.honors), limit = at<int>(kind, F.classLimit), used = at<int>(have, 0x10);
+    string list;
+    for (int i = 0; i < 6; i++) {
+        u8* n = kind + F.classUpgrades + i * sizeof(Name48);
+        if (!*n) continue;
+        bool owned = listed(have, at<unsigned>(n, 48)) > 0;
+        if (want) {
+            if (strcmp((char*)n, want)) continue;
+            if (owned) return "he already has it";
+            if (used >= limit) return "he cannot take more than " + std::to_string(limit) + " upgrades";
+            if (honors < 1) return "costs 1 battle honor, the squad has none";
+            G.listadd(have, n);
+            --at<int>(squad, F.honors);
+            G.save();
+            return "";
+        }
+        list += (list.empty() ? "[" : ",[") + quote((char*)n);
+        put(list, ",%d]", owned);
+    }
+    if (want) return "his class has no such upgrade";
+    put(out, ",\"honors\":%d,\"limit\":%d,\"items\":[", honors, limit);
+    out += list + "]";
+    return "";
+}
+static u8* deployed_squad() {
+    void** l = at<void**>(G.squads, 8);
+    for (int i = 0; i < at<int>(G.squads, 0x10); i++)
+        if (at<int>(l[i], 0) == at<int>(*G.gui, F.squadId)) return (u8*)l[i];
+    return 0;
+}
+// 小队学说：点数 = 小队军衔序号 × 每级点数 − 已经点掉的；能不能点和学说界面的按钮同一套条件
+static string doctrine(const char* want, string& out) {
+    u8* squad = deployed_squad();
+    if (!squad) return "no squad";
+    u8 *units = (u8*)*G.library + F.units, *unit = 0;
+    for (int i = 0; i < at<int>(units, 0x10); i++) {
+        u8* u = at<u8*>(units, 8) + i * F.unitSize;
+        if (at<unsigned>(u, F.unitName + 48) == at<unsigned>(squad, F.squadUnit + 48)) unit = u;
+    }
+    if (!unit || !at<u8*>(unit, F.unitTree)) return "this squad has no doctrine";
+    u8 *taken = squad + F.learned, *tree = at<u8*>(unit, F.unitTree), *nodes = at<u8*>(tree, 8);
+    int count = at<int>(tree, 0x10);
+    int rank = *G.rank(*G.library, squad + F.squadUnit, at<int>(squad, F.stats + 8));
+    int left = rank * at<int>(unit, F.unitPoints) - at<int>(taken, 0x10);
+    string list;
+    for (int i = 0; i < count; i++) {
+        u8* n = nodes + i * F.nodeSize;
+        const char* id = (char*)n + F.nodeName;
+        unsigned hash = at<unsigned>(n, F.nodeName + 48);
+        int has = listed(taken, hash), max = at<int>(n, F.nodeLevels);
+        string why;
+        if (has >= max) why = "maxed";
+        else if (!has) {
+            for (int k = 0; k < at<int>(n, F.nodeParentCount) && why.empty(); k++) {
+                u8* up = nodes + at<int>(n, F.nodeParents + 4 * k) * F.nodeSize;
+                if (listed(taken, at<unsigned>(up, F.nodeName + 48)) < at<int>(up, F.nodeLevels)) why = string("needs ") + ((char*)up + F.nodeName) + " first";
+            }
+            if (why.empty() && rank + 1 < at<int>(n, F.nodeRank)) why = "needs squad level " + std::to_string(at<int>(n, F.nodeRank));
+        }
+        if (why.empty() && left <= 0) why = "no points left";
+        if (want) {
+            if (strcmp(id, want)) continue;
+            if (!why.empty()) return why;
+            Name48 copy = name48(id);
+            G.listadd(taken, &copy);
+            G.save();
+            return "";
+        }
+        list += (list.empty() ? "[" : ",[") + quote(id);
+        put(list, ",%d,%d,", has, max);
+        list += quote(why.c_str()) + "]";
+    }
+    if (want) return "no such doctrine";
+    put(out, ",\"points\":%d,\"level\":%d,\"items\":[", left, rank + 1);
+    out += list + "]";
+    return "";
 }
 
 // ---------- 下令 ----------
@@ -1473,20 +1600,31 @@ static void handle(Peer* p, const string& line) {
     }
     if (!running()) return answer(p, tag, "not in a mission");
     if (verb == "map") return answer(p, tag, plan_.empty() ? "the map is not ready" : "", plan_);
-    if (verb == "barracks" || verb == "assign" || verb == "shelf" || verb == "equip") {
+    if (verb == "barracks" || verb == "assign" || verb == "shelf" || verb == "equip" || verb == "unlock" || verb == "upgrade" || verb == "doctrine") {
         if (!G.deploying(c, 1)) return answer(p, tag, "the mission has started, cannot change troopers");
         if (verb == "barracks") return answer(p, tag, "", barracks());
-        int a = -1, b = -1;
-        in >> a >> b;
-        if (verb == "shelf" || verb == "equip") {
-            vector<void*> people = slots(false);
-            if (a < 0 || a >= (int)people.size()) return answer(p, tag, "no such person");
-            string want;
+        string want, out;
+        if (verb == "doctrine") {
             std::getline(in >> std::ws, want);
-            string got = shelf(G.trooper(people[a]), b, verb == "equip" ? want.c_str() : 0);
-            return got.rfind("ok ", 0) ? answer(p, tag, got) : answer(p, tag, "", ",\"items\":[" + got.substr(3) + "]");
+            string bad = doctrine(want.empty() ? 0 : want.c_str(), out);
+            return answer(p, tag, bad, out);
         }
-        return answer(p, tag, assign(a, b));
+        int a = -1, b = -1;
+        in >> a;
+        if (verb == "assign") return in >> b, answer(p, tag, assign(a, b));
+        vector<void*> people = slots(false);
+        if (a < 0 || a >= (int)people.size()) return answer(p, tag, "no such person");
+        if (verb == "upgrade") {
+            std::getline(in >> std::ws, want);
+            string bad = upgrade(G.trooper(people[a]), want.empty() ? 0 : want.c_str(), out);
+            return answer(p, tag, bad, out);
+        }
+        in >> b;
+        std::getline(in >> std::ws, want);
+        string got = shelf(G.trooper(people[a]), b, verb == "shelf" ? 0 : want.c_str(), verb == "unlock");
+        if (got.rfind("ok ", 0)) return answer(p, tag, got);
+        put(out, ",\"stars\":%d,\"honors\":%d,\"items\":[", G.stars(), at<int>(G.squad(G.trooper(people[a])), F.honors));
+        return answer(p, tag, "", out + got.substr(3) + "]");
     }
     if (verb == "deploy") { G.deploy(c); return answer(p, tag, ""); }
     if (verb == "restart") { G.restart(c); return answer(p, tag, ""); }
@@ -1614,14 +1752,22 @@ static void handle(Peer* p, const string& line) {
     }
     if (verb == "toss") {  // toss 队员 目标x z 站位x z …：从哪几个站位扔得到（1 直接 2 绕过边角 3 抬高了越过矮墙 0 扔不到）
         V3 to{0, 0, 0}, from{0, 0, 0}, o;
-        string s = ",\"toss\":[";
+        string s = ",\"toss\":[", hand = "],\"from\":[";  // from：游戏算出的出手点和仰角
         in >> to.x >> to.z;
+        void* through = 0;
+        if ((in >> std::ws).peek() == '@') {  // @门编号：按“开这扇门扔”来算
+            char at_sign;
+            unsigned id = 0;
+            in >> at_sign >> id;
+            through = entity(id);
+        }
         while (in >> from.x >> from.z) {
             float angle;
             V3 t = to;
-            put(s, "%s%d", s.back() == '[' ? "" : ",", lob(h, from, t, 0, o, angle));
+            put(s, "%s%d", s.back() == '[' ? "" : ",", lob(h, from, t, through, o, angle));
+            put(hand, "%s[%.2f,%.2f,%.0f]", hand.back() == '[' ? "" : ",", o.x, o.z, angle);
         }
-        return answer(p, tag, "", s + "]");
+        return answer(p, tag, "", s + hand + "]");
     }
     answer(p, tag, "unknown command " + verb);
 }
