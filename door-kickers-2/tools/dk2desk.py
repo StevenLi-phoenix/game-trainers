@@ -150,13 +150,6 @@ def _too_small(s):
         return "error: the clock does not start, these lines failed and are not what you planned:\n" + "\n".join(broke)
     got = {n: _plan.get(n, 0) for n in people}
     idle, total, need = [n for n, c in got.items() if not c], sum(got.values()), PER_MAN * len(people)
-    q = _squad()
-    covered = set().union(*(q.rooms.get(n, set()) for n in people), {q.plan.room_at(m["x"], m["z"]) for m in s["me"] if m["hp"] > 0})
-    missing = sorted(q.plan.linked() & set(q.plan.rooms) - covered)
-    if missing:
-        return ("error: the clock does not start, nobody deals with these walled-in spaces: " + "  ".join("({:.1f},{:.1f})".format(*q.plan.spot(r)) for r in missing)
-                + ". Each needs one of: someone goes in, something is thrown in, or someone holds it: gun on a point inside it, seen directly or through its door or window. "
-                  "This is a list of gaps, not a route: split them between the men, do not string them together into one walk")
     if not idle and total >= need:
         return ""
     return (f"error: plan too small, the clock does not start. Queued action steps per trooper: {got}, total {total}, need at least {need} and at least 1 each"

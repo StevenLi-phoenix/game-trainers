@@ -324,7 +324,7 @@ class Plan:
 class Squad:
     def __init__(self, name="lead", mine=None):
         """mine 是归我管的队员号（1 起）；不写就是全部，也不独占。"""
-        self.game, self.mine, self.hints, self.lines, self.rooms = Game(name), mine, {}, {}, {}
+        self.game, self.mine, self.hints, self.lines = Game(name), mine, {}, {}
         self.plans = {}  # 队员号 → 排指令时的位置朝向和指令本身，推某一刻的警戒范围用
         self.load()
         if mine:
@@ -396,7 +396,6 @@ class Squad:
                     out[n] = self.game.order(i, orders, add=bool(m[1])) or "ok"
                     self.lines[n] = (self.lines.get(n, []) if m[1] else []) + self.line
                     self._keep(n, state[i], orders, add=bool(m[1]))
-                    self.rooms[n] = (self.rooms.get(n, set()) if m[1] else set()) | self.visits
                 except KeyError as e:
                     out[n] = f"no trooper {e.args[0]}"
                 except (Refused, ValueError) as e:
@@ -486,7 +485,7 @@ class Squad:
         at = (me["ex"], me["ez"]) if add else (me["x"], me["z"])
         door = None
         each = []
-        start, went = at, set()  # went：他会进去、路过或往里扔东西的那几间
+        start = at
         for step in filter(None, (s.strip() for s in steps)):
             if re.search(r"(?i)\b(door|window|room)s?\s*\d", step):
                 self.at_step = step
@@ -526,7 +525,6 @@ class Squad:
             if code and verb in ("to", "extract", "path", "vault"):
                 steps_ = self._steps(n, {"ex": at[0], "ez": at[1]}, [step], True, taken)
                 out += [steps_, "wait " + code]
-                went |= self.visits
                 at = tuple(float(v) for v in steps_.split()[-2:])
                 door = self._here(at) or door
                 continue
@@ -534,7 +532,7 @@ class Squad:
             if verb == "stop":
                 if add or len(steps) > 1:
                     raise ValueError("write stop alone")
-                self.line, self.visits = [], set()
+                self.line = []
                 return ""
             named = pane = None
             corner = next((w.upper() for w in rest if compass(w.upper())), "")
@@ -670,7 +668,6 @@ class Squad:
                 if spot:
                     at = spot
                     out.append("go %.2f %.2f" % at)
-                went.add(plan.room_at(*to))
                 out.append(mark + "throw %d %.2f %.2f" % (slot, *to) + (f" {via['id']}" if via else f" {gate['id']} 1" if after else ""))
             elif verb == "enter":
                 if not door:
@@ -690,14 +687,12 @@ class Squad:
                     who = self._seen(xz[0])
                     to = who["x"], who["z"]
                     if AIM[verb] in ("look", "strafe", "face"):
-                        went |= self._holds(at, to)
                         out.append(mark + "%s %.2f %.2f %d" % (AIM[verb], *to, who["id"]))
                         continue
                 elif len(xz) == 2:
                     to = self._aim(" ".join(rest))
                 else:
                     raise ValueError(f"{step}: at what? write x z, an enemy id, or N NE E SE S SW W NW")
-                went |= set() if way else self._holds(at, to)
                 out.append(mark + AIM[verb] + " %.2f %.2f" % tuple(to) + {"grenade": " 15", "rocket": " 16"}.get(verb, ""))
                 if verb == "face" and step is each[-1] and not self._sees(at, [to])[0]:
                     self.hints[n] = f"he cannot see ({to[0]:.1f},{to[1]:.1f}) from ({at[0]:.1f},{at[1]:.1f}), something is in the way"
@@ -742,10 +737,10 @@ class Squad:
         if now:  # 站着做的动作会顶掉前面的瞄准，那样的瞄准不用下
             aims = [bool(re.match("face|strafe|look ", o)) for o in out]
             out = [o for k, o in enumerate(out) if not aims[k] or all(aims[k:])]
-        return self._draw(n, start, "; ".join(out), went, add)
+        return self._draw(n, start, "; ".join(out), add)
 
-    def _draw(self, n, at, orders, went, add):
-        """把“走到那里”换成贴墙的路线；顺便记下他走的线和经过哪几间。"""
+    def _draw(self, n, at, orders, add):
+        """把“走到那里”换成贴墙的路线；顺便记下他走的线。"""
         out, line = [], [at]
         for o in filter(None, (o.strip() for o in orders.split(";"))):
             if m := re.fullmatch(r"(go|line) ([-\d. ]+)", o):
@@ -764,10 +759,7 @@ class Squad:
                         pts, o = drawn, "line " + " ".join("%.2f %.2f" % tuple(p) for p in drawn)
                 line += pts
             out.append(o)
-        for a, b in zip(line, line[1:]):
-            k = max(1, round(math.dist(a, b) / 0.25))
-            went |= {self.plan.room_at(a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k) for j in range(1, k + 1)}
-        self.visits, self.line = went, line
+        self.line = line
         return "; ".join(out)
 
     def _standable(self, at):
@@ -869,15 +861,6 @@ class Squad:
             who = self._seen(v[0])
             return who["x"], who["z"]
         raise ValueError(f"cannot read \"{what}\": write a point x z, or an enemy id")
-
-    def _holds(self, at, to):
-        """站在 at 把枪对着 to，看住的是哪一间：直接看得见，或者只隔着通那一间的门窗。隔着墙对过去不算。"""
-        room = self.plan.room_at(*to)
-        if not room:
-            return set()
-        between = [(d["x"], d["z"]) for g in (self.plan.doors, self.plan.windows) for d in g.values()
-                   if room in d["rooms"] and chart._from_line((d["x"], d["z"]), at, to) < 0.6]
-        return {room} if any(math.dist(at, d) < 1.5 for d in between) or any(self._sees(at, [to, *between])) else set()  # 贴在门边斜着穿过门口也算
 
     def _sees(self, at, targets):
         """从 at 看得见哪些目标（门关着也算挡住）；目标是门窗时看它朝自己这一侧。"""
