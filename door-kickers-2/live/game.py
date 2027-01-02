@@ -32,7 +32,7 @@ FUNCTIONS = """Human_Client::StartPathEdit Human_Client::FinishPathEdit Human_Cl
 Human_Client::NotifyServerOfPathModification ActionWP_Client::RequestActionWaypointCreation ActionWP_Client::OnDelete
 Pathfinder::GetPath Pathfinder::ValidatePathEndpoints Pathfinder::ClosestEmptyCell Pathfinder::IsPointClear
 FindGrenadeThrowOrigin GameClient::OnDeployRequest GameClient::DoRestartMap GameClient::DoExitMap GameClient::Pause GameClient::Resume
-GameClient::ExecuteGoCode GameClient::CanShowTutorial GameClient::IsMapsBundleLocked Tutorial_IsComplete Tutorial_OnMapExit GameGUI::OnMissionPlay g_pGameClient g_pGameServer g_pGameCommon g_pGameGUI ActionWP_Client::s_potential
+GameClient::ExecuteGoCode GameClient::CanShowTutorial GameClient::IsMapsBundleLocked Tutorial_IsComplete Tutorial_OnMapExit MapSaves::Destroy MapSaves::Load MapSaves::Save GameGUI::OnMissionPlay g_pGameClient g_pGameServer g_pGameCommon g_pGameGUI ActionWP_Client::s_potential
 Human_Client::Type Door_Client::Type Window_Client::Type ActionWP_Client::Type RescueZone_Client::Type GameServer::IsGamePaused Door_Client::CanUseEquipment
 Entity_Common::Net_AddReliableEvent GameGUI::sDeploySlot::GetTrooper GameGUI::sDeploySlot::Deploy GameGUI::sDeploySlot::Undeploy
 GameGUI::sDeploySlot::IsOurs TrooperPassesDeployConstraints GameGUI::Deploy_GetNumSupplyDeployed ObjectLibrary::GetTrooperClass GameClient::IsDeploying

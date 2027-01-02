@@ -113,7 +113,7 @@ static struct {
     WpFn create, wpdelete; FindPath path; Validate validate; ClosestCell closest; IsClear clear; ThrowFrom thrown;
     Game deploy, restart, exitmap; GameBool pause, resume; GameInt gocode; Mission mission; Ask frozen; Fits fits; Event event;
     SlotTrooper trooper; SlotPut put; Game unput; SlotFits slotfits; Supply supply; TrooperClass tclass; Deploying deploying; Ask ours;
-    Default standard; Change change; Write bits; SniperSees sees; Int conceal; Def def; Doctrine doctrine; SlotName slotname; Shelf shelf; Cost price; Equip equip; SquadOf squad; Plain save; CanJump canjump; CoverOf cover; CanSee cansee; Locked locked; Done lessondone; Plain lessonexit;
+    Default standard; Change change; Write bits; SniperSees sees; Int conceal; Def def; Doctrine doctrine; SlotName slotname; Shelf shelf; Cost price; Equip equip; SquadOf squad; Plain save; CanJump canjump; CoverOf cover; CanSee cansee; Locked locked; Done lessondone; Plain lessonexit, savesdrop, savesload, saveswrite;
     void **client, **server, **common, **gui, **potential;
     void **tHuman, **tDoor, **tWindow, **tAction, **tZone, **tWall, **tDrapes, **tBomb, **tShot, **tTarget, **tSwitch, **tMount, **tCharge, **tSniper;
     void* squads;
@@ -133,7 +133,7 @@ static struct {
     int skills, vip, breakable, objective, kaboom, ready, scenarioType, squadId, phys;
     int shotOwner, shotGear, camMoves, camera, camPos, camReal, camAngles, camPush, camFov, camAspect, camMin, camBounds, camPitch, wheelStart, wheelLength, speed, defuse, defuseAll, defuseLeft, dmgWeapon, dmgOwner, dmgFrom, dmgDir, dmgCrit, dmgArmor, dmgBroke, dmgShield, dmgType;
     int snTarget, snHit, snCover, snAim, snReload, snData, snFrom;
-    int bundles, bundleType, bundleUnlock, bundleMaps, bundleHidden;
+    int bundles, bundleType, bundleUnlock, bundleMaps, bundleHidden, mapHash;
 } F;
 
 static void load_game() {
@@ -184,6 +184,7 @@ static void load_game() {
     G.locked = fn<Locked>("GameClient::IsMapsBundleLocked");
     G.lessondone = fn<Done>("Tutorial_IsComplete");
     G.lessonexit = fn<Plain>("Tutorial_OnMapExit");
+    G.savesdrop = fn<Plain>("MapSaves::Destroy"), G.savesload = fn<Plain>("MapSaves::Load"), G.saveswrite = fn<Plain>("MapSaves::Save");
     u8* lesson = (u8*)fn<Plain>("GameClient::CanShowTutorial");  // 进关时的教学弹窗会盖住整个画面：让它总是答“不用放”
     DWORD old;
     if (VirtualProtect(lesson, 3, PAGE_EXECUTE_READWRITE, &old)) {
@@ -249,7 +250,7 @@ static void load_game() {
     O(kaboom, "Timebomb_Client.m_timeUntilKaboom"); O(ready, "ExplosiveCharge_Client.m_ready"); O(scenarioType, "sScenario.type"); O(squadId, "GameGUI.m_deployedSquadId"); O(follow, "Human_Client.m_followTargetId");
     O(snTarget, "SniperPosition_Client.m_currentTarget"); O(snHit, "SniperPosition_Client.m_canHitTarget"); O(snCover, "SniperPosition_Client.m_targetInCover");
     O(snAim, "SniperPosition_Client.m_aimStartTime"); O(snReload, "SniperPosition_Client.m_reloadTime"); O(snData, "SniperPosition_Client.data"); O(snFrom, "SniperPosition_Client.m_shotPosition");
-    O(bundles, "GameClient.m_mapBundles"); O(bundleType, "GameClient::sMapBundle.type"); O(bundleUnlock, "GameClient::sMapBundle.unlockedBy");
+    O(mapHash, "Map.m_xmlHash"); O(bundles, "GameClient.m_mapBundles"); O(bundleType, "GameClient::sMapBundle.type"); O(bundleUnlock, "GameClient::sMapBundle.unlockedBy");
     O(bundleMaps, "GameClient::sMapBundle.mapIndices"); O(bundleHidden, "GameClient::sMapBundle.hideInUI");
     O(pfW, "Pathfinder.m_width"); O(pfH, "Pathfinder.m_height"); O(pfCells, "Pathfinder.m_cellFlags");
     if (num("sizeof.sActionWP") != sizeof(Act) || num("sActionWP.slot") != offsetof(Act, slot) || num("sActionWP.wpIndex") != offsetof(Act, index)) cfg_bad = true;
@@ -1434,8 +1435,14 @@ static void handle(Peer* p, const string& line) {
         int n = at<int>(c, F.mapList + 0x10);
         void** l = at<void**>(c, F.mapList + 8);
         for (int i = 0; i < n; i++)
-            put(s, "%s{\"i\":%d,\"troops\":%d,\"file\":", i ? "," : "", i, at<int>(l[i], F.scenario + 4)), s += quote(at<char*>(l[i], F.mapFile)) + ",\"name\":" + quote(at<char*>(l[i], F.mapName)) + "}";
+            put(s, "%s{\"i\":%d,\"troops\":%d,\"hash\":%u,\"file\":", i ? "," : "", i, at<int>(l[i], F.scenario + 4), at<unsigned>(l[i], F.mapHash)), s += quote(at<char*>(l[i], F.mapFile)) + ",\"name\":" + quote(at<char*>(l[i], F.mapName)) + "}";
         return answer(p, tag, "", s + "]");
+    }
+    if (verb == "records") {  // 存档里的 mapsaves.xml 改过后让游戏重读一遍，再由游戏自己写回
+        G.savesdrop();
+        G.savesload();
+        G.saveswrite();
+        return answer(p, tag, "");
     }
     if (verb == "packs") {  // 关卡包，顺序就是选关界面的顺序；locked 用游戏自己的判断
         string s = ",\"packs\":[";

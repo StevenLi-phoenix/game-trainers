@@ -10,6 +10,7 @@
 import math
 import re
 import time
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from client import Game, Refused
@@ -840,6 +841,23 @@ def missions(g):
     return "\n".join([f"{len(got)} missions won, {sum(got.values())} stars"] + out)
 
 
+def skip_tutorials(g):
+    """把教学关记成三星打过：写进存档副本的成绩文件，让游戏重读。原存档不动。返回记了哪几关。"""
+    from game import SAVES, WORK
+    f = WORK / "profile" / SAVES / "mapsaves.xml"
+    root = ET.fromstring(f.read_bytes()) if f.exists() else ET.Element("MapSaves", version="2", gameVersion="112", extraStars="0", num="0")
+    have = {m.get("name") for m in root.findall("Map")}
+    new = [m for m in g.ask("missions")["missions"] if Path(m["file"]).stem.startswith("tut_") and m["file"] not in have]
+    for m in new:
+        ET.SubElement(root, "Map", name=m["file"], mapFileHash=str(m["hash"]), stars="3")
+    if new:
+        root.set("num", str(len(root.findall("Map"))))
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(ET.tostring(root, encoding="utf-8"))
+        g.ask("records")
+    return [Path(m["file"]).stem for m in new]
+
+
 def begin(g):
     """部署完，停在 0 秒。"""
     g.ask("deploy")
@@ -916,6 +934,7 @@ def equip(g, who, slot, item):
 
 
 CLI = """squad.py missions    single missions in order: number, stars, which packs are locked
+squad.py skip-tutorials    record the tutorial missions as won (3 stars) in the save copy
 squad.py enter 1 [Support Assault ...]    enter mission 1 and deploy, stops at 0 s
 squad.py prep 1    stop at deployment: lineup, then pick NAME[@spot] ..., shelf NAME [slot], equip NAME slot ITEM, deploy
 squad.py map | report | log [DEBUG|INFO|WARN|ERROR] | gear | spot door3 | cover room2 from door3
@@ -939,6 +958,8 @@ def main(a):
         begin(Game("lead"))
     elif what == "missions":
         print(missions(Game("lead")))
+    elif what == "skip-tutorials":
+        print("recorded as won:", ", ".join(skip_tutorials(Game("lead"))) or "nothing new")
     elif what in ("pause", "resume", "restart"):
         Game("lead").ask(what)
     elif what == "code":

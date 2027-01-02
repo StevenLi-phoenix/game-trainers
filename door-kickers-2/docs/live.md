@@ -90,6 +90,7 @@ Other lines: "hostage 231: stay | leave"    "sniper: fire | aim 212 | watch x z\
 | `state`、`sub n`、`story` | 要一份状态；每 n 帧推送一份，0 是停；战报事件 |
 | `map`、`kit 编号`、`route x z x z`、`sight`、`cover`、`toss` | 地图和通行网格、装备、寻路、视线、掩体、能不能扔到 |
 | `missions`、`packs`、`mission n`、`barracks`、`assign`、`shelf`、`equip`、`deploy` | 关卡列表、任务包和解锁条件、进关（锁着的拒绝）、名单、选人、可换装备、换装备、部署 |
+| `records` | 让游戏重读存档副本里的成绩文件 `mapsaves.xml`（`squad.py skip-tutorials` 用） |
 | `pause`、`resume`、`restart`、`exit`、`camera on\|off\|编号` | 暂停、继续、重开、退出、镜头 |
 | `reload 路径` | 换上新编译的插件，这一局不断 |
 

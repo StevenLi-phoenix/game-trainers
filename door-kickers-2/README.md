@@ -27,6 +27,7 @@
 ```powershell
 python game.py start --place 0,0,1280,720    # 开游戏并装插件，第一次会自动编译；--new 从空档开始
 python squad.py missions                     # 关卡列表、星数、哪些包锁着
+python squad.py skip-tutorials               # 可选：把三个教学关记成三星完成（只改存档副本）
 python squad.py enter 2                      # 进第 2 号关卡，用上次的队伍，停在 0 秒
 python squad.py map                          # 门、窗、房间的编号
 python squad.py say "1: to door2 left" "2: to door2 right"

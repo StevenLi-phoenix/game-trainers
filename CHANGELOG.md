@@ -8,6 +8,7 @@
 
 - 破门而入 2：大模型自动游玩，用同一套下令命令。
 - 破门而入 2：`game.py start --new` 从空档开始；`squad.py missions` 列出关卡、星数和锁着的任务包。
+- 破门而入 2：`squad.py skip-tutorials` 把教学关记成已完成。
 
 ### Fixed
 
