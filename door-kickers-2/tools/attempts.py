@@ -1,6 +1,6 @@
 """不许靠重开碰运气：同一套方案最多跑两次（留一次给运气差），第三次必须改。改动不到 3 步、也不到一成的算同一套。
 
-只改移动方式、换弹换枪、把点挪几十厘米都不算改动。记录写在一个文件里：每关放行过什么、结果怎样、谁挨了打、
+只改移动方式、换弹换枪、转头看一眼、把点挪几十厘米都不算改动。记录写在一个文件里：每关放行过什么、结果怎样、谁挨了打、
 重开时说输在哪；关掉会话也在。
 """
 import difflib
@@ -10,7 +10,7 @@ import re
 import time
 
 RUNS = 2  # 同一套方案最多跑几次
-STATE_WORDS = set("run walk crouch stand silent loud sync unsync cautious bold reload primary secondary".split())
+STATE_WORDS = set("run walk crouch stand silent loud sync unsync cautious bold reload primary secondary look unlock".split())
 
 
 def steps(written):
@@ -30,6 +30,7 @@ def steps(written):
 
 def changed(old, new):
     """两套方案差几步。old、new：{队员号(字符串): 记号列表}。"""
+    old = {n: [s for s in done if s.split()[0] not in STATE_WORDS] for n, done in old.items()}  # 以前记下的里面可能还有现在不算的
     return sum(max(i2 - i1, j2 - j1) for n in {*old, *new} for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old.get(n, []), new.get(n, []), autojunk=False).get_opcodes() if tag != "equal")
 
 

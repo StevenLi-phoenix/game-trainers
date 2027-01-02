@@ -668,12 +668,14 @@ class Squad:
                     who = self._seen(xz[0])
                     to = who["x"], who["z"]
                     if AIM[verb] in ("look", "strafe", "face"):
+                        went |= self._holds(at, to)
                         out.append(mark + "%s %.2f %.2f %d" % (AIM[verb], *to, who["id"]))
                         continue
                 elif len(xz) == 2:
                     to = self._aim(" ".join(rest))
                 else:
                     raise ValueError(f"{step}: at what? write x z, an enemy id, or N NE E SE S SW W NW")
+                went |= set() if way else self._holds(at, to)
                 out.append(mark + AIM[verb] + " %.2f %.2f" % tuple(to) + {"grenade": " 15", "rocket": " 16"}.get(verb, ""))
                 if verb == "face" and step is each[-1] and not self._sees(at, [to])[0]:
                     self.hints[n] = f"he cannot see ({to[0]:.1f},{to[1]:.1f}) from ({at[0]:.1f},{at[1]:.1f}), something is in the way"
@@ -845,6 +847,15 @@ class Squad:
             who = self._seen(v[0])
             return who["x"], who["z"]
         raise ValueError(f"cannot read \"{what}\": write a point x z, or an enemy id")
+
+    def _holds(self, at, to):
+        """站在 at 把枪对着 to，看住的是哪一间：直接看得见，或者只隔着通那一间的门窗。隔着墙对过去不算。"""
+        room = self.plan.room_at(*to)
+        if not room:
+            return set()
+        between = [(d["x"], d["z"]) for g in (self.plan.doors, self.plan.windows) for d in g.values()
+                   if room in d["rooms"] and (chart._from_line((d["x"], d["z"]), at, to) < 0.6 or math.dist(at, (d["x"], d["z"])) < 1.5)]  # 贴在门边斜着看进去也算
+        return {room} if any(self._sees(at, [to, *between])) else set()
 
     def _sees(self, at, targets):
         """从 at 看得见哪些目标（门关着也算挡住）；目标是门窗时看它朝自己这一侧。"""
