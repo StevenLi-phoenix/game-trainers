@@ -95,6 +95,8 @@ Other lines: "hostage 231: stay | leave"    "sniper: fire | aim 212 | watch x z\
 
 `new`、`add`、`now` 的步骤：`go x z [x z…]` 寻路走过去，`line x z…` 照直线画，`face x z`、`look x z`、`strafe x z`，`act 动作号 目标 [格子]`，`throw 格子 x z`，`mode sprint|crouch|silent|wait|sync 0|1`，`gun 1|5`，`wait A|B|C|D|clear`。动作号是游戏的 `eActionType`（`python symbols.py enum eActionType`）。
 
+自动镜头框住全队、他们枪口前方 6 米、交火的人和 30 米内看得见的敌人，底部给时间条留位置。全队分散时自动拉远，松了 3 秒以上才拉近。
+
 ## 状态
 
 | 字段 | 内容 |

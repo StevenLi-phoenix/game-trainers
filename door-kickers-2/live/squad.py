@@ -495,7 +495,8 @@ class Squad:
                         raise ValueError("there is no standing room behind this door")
                     # 窗和炸开的墙，寻路不认，照直线过去
                     out.append(("line" if door.get("pane") or door.get("cut") else "go") + " %.2f %.2f" % self._inside(door, 0.9 if door.get("pane") else 0.8))
-                at = self._apart(plan.spot(room, corner), taken)
+                big = len(plan.rooms[room]) * plan.cell ** 2 > 60  # 室外整片算一间，正中在大街上；这种停在门口
+                at = self._apart(self._inside(door, 1.5) if big and door and not corner else plan.spot(room, corner), taken)
                 out.append("go %.2f %.2f" % at)
             elif verb in AIM:
                 way = corner and not room and compass(corner)

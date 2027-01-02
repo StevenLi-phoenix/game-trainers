@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <map>
 #include <set>
 #include <sstream>
@@ -124,7 +125,7 @@ static struct {
     int editMode, path, points, current;
     int sprint, crouch, sync, silent, always, control, blocker;
     int slots, defaults, slotLink, slotMap, slotBody, cls, kit, supply, projectile, params;
-    int tType, eqName, eqType, qty, item;
+    int tType, zoneType, eqName, eqType, qty, item;
     int opened, locked, closable, doorType;
     int action, pfW, pfH, pfCells;
     int skills, vip, breakable, objective, kaboom, ready, scenarioType, squadId, phys;
@@ -227,7 +228,7 @@ static void load_game() {
     O(control, "Human_Client.m_isControlable"); O(blocker, "Human_Client.m_losBlockerType");
     O(editMode, "Human_Client.m_pathEditMode"); O(path, "Human_Client.m_path"); O(points, "Path.m_waypoints.m_vPoints");
     O(current, "Path.m_waypoints.m_iCurrentIndex");
-    O(tType, "Human_Template.type");
+    O(tType, "Human_Template.type"); O(zoneType, "RescueZone_Template.zoneType");
     O(eqName, "Equipment_Template.name"); O(eqType, "Equipment_Template.type");
     O(qty, "Equipment_Client.quantity"); O(item, "Equipment_Client.pItem");
     O(opened, "Door_Client.m_bOpened"); O(locked, "Door_Client.m_bLocked"); O(closable, "Door_Client.m_canBeClosed"); O(doorType, "Door_Template.type");
@@ -322,6 +323,7 @@ static unsigned frames;
 static std::map<unsigned, std::map<int, bool>> wishes;  // 人 → 已经下令、还没切成的状态
 struct Hit { unsigned who, by; int t, type, cmd; float amount; V3 from, dir; bool seen, sniper, crit, armor, broke, shield; string gun; };
 static vector<Hit> hits;
+static std::map<unsigned, int> heat;  // 人 → 上次开枪或中枪的时间
 struct Job { unsigned who, target; int type, start, left; };
 static std::map<unsigned, Job> jobs;  // 动作编号 → 已经开始做的动作
 static std::set<unsigned> cutters;  // 刚换了命令的人：他手上的动作是被打断，不是做完
@@ -331,8 +333,8 @@ static std::set<unsigned> spotted;
 struct Can { V3 p; unsigned by; int t; string name; bool live, told; };
 static std::map<unsigned, Can> cans;  // 飞着和刚炸的手雷、闪光
 static std::map<unsigned, int> dazed;  // 被震晕的人 → 从什么时候起
-// 自动镜头：跟着交火和正在做事的人走，平滑移动和缩放。用户一动镜头就让给他几秒
-static struct { bool on = true; unsigned who = 0, lead = 0; V3 set, goal, speed; bool placed = false; DWORD mine_until = 0; } eye;
+// 自动镜头：全队和他们瞄的地方都留在画面里，装不下就先保交火和中枪的人，平滑移动和缩放。用户一动镜头就让给他几秒
+static struct { bool on = true; unsigned who = 0, lead = 0; V3 set, goal, speed; bool placed = false; DWORD mine_until = 0, loose = 0; } eye;
 static std::map<unsigned, bool> ajar;  // 门 → 开着没有
 struct Aimed { V3 to; int t; };
 static std::map<unsigned, Aimed> aimed;  // 谁刚朝哪扔了东西
@@ -373,7 +375,7 @@ static void my_Hurt(void* h, void* d) {  // Human_Client::TakeDamage，只记下
     void* c = x.by ? human(x.by) : 0;
     x.seen = c && !at<bool>(c, F.hidden);
     bool show = !at<bool>(h, F.hidden) || type_(h) == 0;
-    if (show) hits.push_back(x);
+    if (show) hits.push_back(x), heat[x.who] = x.t, heat[x.by] = x.t;
     real_Hurt(h, d);
 }
 
@@ -675,6 +677,7 @@ static string map_() {
         if (k != *G.tDoor && k != *G.tWindow && k != *G.tZone) continue;
         V3 a = at<V3>(e, F.mn), b = at<V3>(e, F.mx), f = at<V3>(e, F.fwd);
         if (k == *G.tZone) {
+            if (!(at<int>(at<void*>(e, F.tmpl), F.zoneType) & 5)) continue;  // 1 人质 4 队员；2 平民逃跑、8 目标逃脱的不算
             put(zones, "%s[%.2f,%.2f]", zones.empty() ? "" : ",", at<V3>(e, F.pos).x, at<V3>(e, F.pos).z);
             continue;
         }
@@ -1679,7 +1682,6 @@ static void listen_() {
     }
 }
 
-static std::map<unsigned, int> heat;  // 人 → 上次交火的时间
 static float glide(float from, float to, float& v, float lag, float dt) {  // 临界阻尼：不冲过头，也不突然起停
     float w = 2 / lag, x = w * dt, k = 1 / (1 + x + .48f * x * x + .235f * x * x * x), d = from - to, m = (v + w * d) * dt;
     v = (v - w * m) * k;
@@ -1698,7 +1700,7 @@ static void keep_eye(float dt) {
     if (GetTickCount() < eye.mine_until) { eye.speed = {0, 0, 0}, eye.goal = p; return; }
 
     int t = at<int>(client(), F.time);
-    struct Mark { unsigned id; V3 p; bool hot, busy; };
+    struct Mark { unsigned id; V3 p; bool hot, busy; V3 look; };
     vector<Mark> us, them;
     for (auto& [id, h] : all()) {
         if (kind(h) != *G.tHuman || at<float>(h, F.hp) <= 0 || (type_(h) != 0 && at<bool>(h, F.hidden))) continue;
@@ -1707,35 +1709,61 @@ static void keep_eye(float dt) {
         bool hot = heat.count(id) && t - heat[id] >= 0 && t - heat[id] < 2500;
         V3 q = at<V3>(h, F.pos), f = at<V3>(h, F.aim);
         if (type_(h) == 0) {
-            us.push_back({id, q, hot, npoints(h) - at<int>(h, F.path + F.current) > 2 || cmd != 42});
-            us.back().p = {q.x + f.x * 1.5f, q.y, q.z + f.z * 1.5f};  // 往枪口的方向多留一点
-        } else if (type_(h) == 1) them.push_back({id, q, hot, false});
+            us.push_back({id, q, hot, npoints(h) - at<int>(h, F.path + F.current) > 2 || cmd != 42, {q.x + f.x * 6, q.y, q.z + f.z * 6}});  // 枪口前面六米
+        } else if (type_(h) == 1 || (type_(h) == 2 && hot)) them.push_back({id, q, hot, false, q});
     }
     while (!spots.empty() && (t - spots[0].t > 2000 || t < spots[0].t)) spots.erase(spots.begin());
     if (us.empty()) return;
-    // 主角：点名要跟的人；没有就看交火的，再看在做事的。还在忙就不换人，免得来回跳
+    // 主角：点名要跟的人；没有就看交火、中枪的，再看在做事的。还在忙就不换人，免得来回跳
     auto rank = [&](const Mark& m) { return m.id == eye.who ? 9 : (m.hot ? 4 : 0) + (m.busy ? 1 : 0) + (m.id == eye.lead ? 1.5f : 0); };
     const Mark* lead = &us[0];
     for (auto& m : us)
         if (rank(m) > rank(*lead)) lead = &m;
     eye.lead = lead->id;
-    const float TALL = tanf(at<float>(c, F.camFov) * .00872665f), WIDE = TALL * at<float>(c, F.camAspect), MARGIN = 2;
-    float x0 = lead->p.x, x1 = x0, z0 = lead->p.z, z1 = z0;
-    auto take = [&](V3 q, float reach) {  // 装得下才一起拍
-        float a = std::min(x0, q.x), b = std::max(x1, q.x), e = std::min(z0, q.z), f = std::max(z1, q.z);
+    // 画面里能用的部分：两边各留 6%，上面留 6%，下面的时间条占 18%（都按半幅算）
+    const float TALL = tanf(at<float>(c, F.camFov) * .00872665f), WIDE = TALL * at<float>(c, F.camAspect), SIDE = .94f, UP = .94f, DOWN = .82f;
+    const float FAR_ = std::min(hi.y, 17 / TALL), NEAR_ = std::min(FAR_, std::max(lo.y, 7 / TALL));  // 最远看 34 米高，再远人就看不清了；最近 14 米
+    struct Box {
+        float x0, x1, z0, z1;
+        Box with(V3 q, float r) const { return {std::min(x0, q.x - r), std::max(x1, q.x + r), std::min(z0, q.z - r), std::max(z1, q.z + r)}; }
+    } box{lead->p.x - 1, lead->p.x + 1, lead->p.z - 1, lead->p.z + 1};
+    auto height = [&](const Box& b) { return std::max((b.x1 - b.x0) / (2 * SIDE * WIDE), (b.z1 - b.z0) / ((UP + DOWN) * TALL)); };
+    auto take = [&](V3 q, float r, float reach) {  // 装得下才一起拍，不留半个人在边上
         if (hypotf(q.x - lead->p.x, q.z - lead->p.z) > reach) return;
-        if ((b - a) / 2 + MARGIN > WIDE * hi.y || (f - e) / 2 + MARGIN > TALL * hi.y) return;
-        x0 = a, x1 = b, z0 = e, z1 = f;
+        Box b = box.with(q, r);
+        if (height(b) <= FAR_) box = b;
     };
+    auto near_first = [&](const Mark& a, const Mark& b) { return hypotf(a.p.x - lead->p.x, a.p.z - lead->p.z) < hypotf(b.p.x - lead->p.x, b.p.z - lead->p.z); };
+    Mark first = *lead;  // 排序会挪动 us 里的人
+    lead = &first;
+    std::sort(us.begin(), us.end(), near_first), std::sort(them.begin(), them.end(), near_first);
+    for (auto& s_ : spots) take(s_.p, 1.5f, 25);
     for (auto& m : them)
-        if (m.hot || lead->hot) take(m.p, 14);
-    for (auto& s_ : spots) take(s_.p, 14);
+        if (m.hot) take(m.p, 1, 40);
     for (auto& m : us)
-        if (!eye.who && (m.hot || !lead->hot)) take(m.p, lead->hot ? 14 : 30);
-    V3 want{(x0 + x1) / 2, std::max(((x1 - x0) / 2 + MARGIN) / WIDE, ((z1 - z0) / 2 + MARGIN) / TALL), (z0 + z1) / 2};
-    want.y = std::min(std::max(want.y, lo.y), hi.y), want.x = std::min(std::max(want.x, lo.x), hi.x), want.z = std::min(std::max(want.z, lo.z), hi.z);
-    if (hypotf(want.x - eye.goal.x, want.z - eye.goal.z) > 1) eye.goal.x = want.x, eye.goal.z = want.z;  // 小动静不跟
-    if (fabsf(want.y - eye.goal.y) > 3) eye.goal.y = want.y;
+        if (!eye.who || m.hot) take(m.p, 1, 99);
+    take(lead->look, 0, 99);
+    for (auto& m : us)
+        if (!eye.who) take(m.look, 0, 99);
+    for (auto& m : them) take(m.p, 1, 30);
+
+    auto frame = [&](const Box& b, float y) {  // 高度定了，镜头放哪
+        V3 v{(b.x0 + b.x1) / 2, y, (b.z0 + b.z1) / 2 + (DOWN - UP) * -.5f * TALL * y};
+        if (void* pf = finder()) {  // 不拍地图外的空白
+            float w = at<int>(pf, F.pfW) * .125f + 1 - WIDE * y, h = at<int>(pf, F.pfH) * .125f + 1 - TALL * y;
+            v.x = w > 0 ? std::min(std::max(v.x, -w), w) : 0;
+            float low = h + (1 - DOWN) * TALL * y;  // 最下面的人不能被时间条盖住
+            v.z = low > -h ? std::min(std::max(v.z, -h), low) : (low - h) / 2;
+        }
+        v.x = std::min(std::max(v.x, lo.x), hi.x), v.z = std::min(std::max(v.z, lo.z), hi.z);
+        return v;
+    };
+    const V3& g = eye.goal;
+    bool fits = g.y > 0 && box.x0 >= g.x - SIDE * WIDE * g.y && box.x1 <= g.x + SIDE * WIDE * g.y && box.z0 >= g.z - UP * TALL * g.y && box.z1 <= g.z + DOWN * TALL * g.y;
+    float need = std::min(std::max(height(box) * 1.12f, NEAR_), FAR_);
+    DWORD tick = GetTickCount();
+    if (!fits || g.y < need * 1.35f) eye.loose = tick;  // 要拉近得先空着三秒，免得镜头一伸一缩
+    if (!fits || tick - eye.loose > 3000) eye.goal = frame(box, need), eye.loose = tick;
     p.x = glide(p.x, eye.goal.x, eye.speed.x, .7f, dt), p.z = glide(p.z, eye.goal.z, eye.speed.z, .7f, dt), p.y = glide(p.y, eye.goal.y, eye.speed.y, 1.1f, dt);
     eye.set = p;
 }
