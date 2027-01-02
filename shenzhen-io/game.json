@@ -1,0 +1,11 @@
+{
+  "id": "shenzhen",
+  "name": "深圳IO",
+  "exe": "Shenzhen.exe",
+  "appid": 504210,
+  "say_port": 47909,
+  "sdl32": true,
+  "saves": [
+    "%USERPROFILE%\\Documents\\My Games\\SHENZHEN IO"
+  ]
+}
