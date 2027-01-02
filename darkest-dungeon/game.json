@@ -1,0 +1,18 @@
+{
+  "id": "darkest",
+  "name": "暗黑地牢",
+  "exe": "Darkest.exe",
+  "appid": 262060,
+  "say_port": 47905,
+  "hook": true,
+  "args": [
+    "-fullscreen",
+    "0",
+    "-size",
+    "1728",
+    "972"
+  ],
+  "saves": [
+    "%USERPROFILE%\\Documents\\Darkest"
+  ]
+}
