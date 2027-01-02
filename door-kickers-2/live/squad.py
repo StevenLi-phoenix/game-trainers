@@ -322,6 +322,9 @@ class Plan:
         return "\n".join(out + [f"extraction zone ({x:.1f},{z:.1f})" for x, z in self.rescue])
 
 
+DOWN = "nothing sent: he is already down (he fell before this order reached him; the game does not wait while you plan). Check report()"
+
+
 class Squad:
     def __init__(self, name="lead", mine=None):
         """mine 是归我管的队员号（1 起）；不写就是全部，也不独占。"""
@@ -388,6 +391,9 @@ class Squad:
                 self.hints.pop(n, None)
                 try:
                     i = self.people[n]
+                    if state[i]["hp"] <= 0:
+                        out[n] = DOWN
+                        continue
                     if not state[i].get("free", 1):
                         out[n] = "nothing sent: he is not under your control yet (a VIP to be rescued takes orders only after a trooper has come to him). Get someone there first"
                         continue
@@ -407,6 +413,9 @@ class Squad:
                 except KeyError as e:
                     out[n] = f"no trooper {e.args[0]}"
                 except (Refused, ValueError) as e:
+                    if "or he is down" in str(e):  # 下令的工夫他倒了：不是指令写错，别记到某一步头上
+                        out[n] = DOWN
+                        continue
                     why = str(e) + (self._why(state[i], orders, m[1]) if str(e).startswith("cannot walk there") else "")
                     out[n] = self.failed[n] = self._broke(why, bool(m[1]))
         for n, hint in self.hints.items():  # 玩家看瞄准线就知道，这里得说出来
