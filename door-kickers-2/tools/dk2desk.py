@@ -121,7 +121,7 @@ def _late_ok(text):
 
 def _count(text, q, s, done):
     """记下 say() 排的步数：不带 + 的行换掉原来的路线，只有状态的行不动路线。"""
-    alive = {m["id"] for m in s["me"] if m["hp"] > 0}
+    alive = {m["id"] for m in s["me"] if _mine(m)}
     for line in text.splitlines():
         m = re.match(r"(?i)\s*(\+?)\s*(all|\d[\d,\s]*?)\s*:\s*(.*)", line)
         if not m:
@@ -148,7 +148,7 @@ def _too_small(s):
     """还没放行时：计划太小就返回拒绝的理由。"""
     if s["t"] > 0:
         return ""
-    alive = {m["id"] for m in s["me"] if m["hp"] > 0}
+    alive = {m["id"] for m in s["me"] if _mine(m)}
     people = [n for n, i in _squad().people.items() if i in alive]
     if broke := [f"#{n} {_broken[n]}" for n in people if n in _broken]:
         return "error: the clock does not start, these lines failed and are not what you planned:\n" + "\n".join(broke)
@@ -160,8 +160,13 @@ def _too_small(s):
             " (states, looks and waits do not count). Queue the whole mission, not one probing move")
 
 
+def _mine(m):
+    """活着、而且归玩家指挥（没接到的 VIP 不算）。"""
+    return m["hp"] > 0 and bool(m.get("free", 1))
+
+
 def _busy(s):
-    return {m["id"] for m in s["me"] if m["hp"] > 0 and (m["left"] > 1 or any(a[1] == m["id"] and a[2] not in (4, 5, 6) for a in s["acts"]))}
+    return {m["id"] for m in s["me"] if _mine(m) and (m["left"] > 1 or any(a[1] == m["id"] and a[2] not in (4, 5, 6) for a in s["acts"]))}
 
 
 def _ready(s):
@@ -171,7 +176,7 @@ def _ready(s):
         head.setdefault(a[1], a)
         if 1 <= a[6] <= 4:
             asked.setdefault("ABCD"[a[6] - 1], set()).add(a[1])
-    still, alive = set(), {m["id"] for m in s["me"] if m["hp"] > 0}
+    still, alive = set(), {m["id"] for m in s["me"] if _mine(m)}
     for m in s["me"]:
         x, z, t = _stood.get(m["id"], (1e9, 0, 0))
         if abs(m["x"] - x) + abs(m["z"] - z) > 0.05 or s["t"] < t or m["doing"] in squad.DOING and m["doing"] != 36:
@@ -245,13 +250,13 @@ def _mark(s, ready=()):
 
 def _done(s):
     """排过的指令是不是全做完了：活着的人没有排队的动作、不在走、手上没活。站姿、口令之类的状态不算。"""
-    return not any(a[1] == m["id"] and a[2] not in (4, 5, 6) for m in s["me"] if m["hp"] > 0 for a in s["acts"]) \
-        and not any(m["hp"] > 0 and (m["left"] > 1 or m["doing"] in squad.DOING) for m in s["me"])
+    return not any(a[1] == m["id"] and a[2] not in (4, 5, 6) for m in s["me"] if _mine(m) for a in s["acts"]) \
+        and not any(_mine(m) and (m["left"] > 1 or m["doing"] in squad.DOING) for m in s["me"])
 
 
 def _thin(text, s):
     """重新规划也得是整套：活着的人每人有步骤，合计够数。"""
-    alive, steps = sum(m["hp"] > 0 for m in s["me"]), {}
+    alive, steps = sum(map(_mine, s["me"])), {}
     for line in text.splitlines():
         m = re.match(r"(?i)\s*\+?\s*(all|\d[\d,\s]*?)\s*:\s*(.+)", line)
         if m:

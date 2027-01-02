@@ -651,6 +651,7 @@ static string snapshot() {
                 int n = npoints(e), i = at<int>(e, F.path + F.current);
                 V2 d = path_end(e);
                 o += ",\"name\":" + quote(&at<char>(e, F.humanName));
+                put(o, ",\"free\":%d", at<bool>(e, F.control));  // 要营救的 VIP 在队员走到身边之前不受控制
                 put(o, ",\"left\":%d,\"ex\":%.2f,\"ez\":%.2f,\"doing\":%d,\"slot\":%d,\"ammo\":%d,\"supp\":%d", n > i ? n - i : 0, d.x, d.z,
                     at<int>(e, F.command), at<int>(e, F.slot), rounds(e, at<int>(e, F.slot), false),
                     at<bool>(e, F.pinned) ? 2 : at<bool>(e, F.suppressed) ? 1 : 0);

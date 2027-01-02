@@ -366,7 +366,7 @@ class Squad:
             if not m:
                 out[line] = 'cannot read this line, write "1: step, step"'
                 continue
-            who = list(self.mine or [n for n, i in self.people.items() if state[i]["hp"] > 0]) if m[2].lower() == "all" else [int(n) for n in re.findall(r"\d+", m[2])]
+            who = list(self.mine or [n for n, i in self.people.items() if state[i]["hp"] > 0 and state[i].get("free", 1)]) if m[2].lower() == "all" else [int(n) for n in re.findall(r"\d+", m[2])]
             steps = [t.strip() for t in re.split(r"[,;]\s*", m[3]) if t.strip()]
             if [t.lower() for t in steps] == ["fire"]:
                 try:
@@ -388,6 +388,9 @@ class Squad:
                 self.hints.pop(n, None)
                 try:
                     i = self.people[n]
+                    if not state[i].get("free", 1):
+                        out[n] = "nothing sent: he is not under your control yet (a VIP to be rescued takes orders only after a trooper has come to him). Get someone there first"
+                        continue
                     if not m[1] and now_["t"] > 0 and (state[i]["doing"] in (27, 28) or any(a[1] == i and a[2] in (13, 14) for a in now_["acts"])):
                         out[n] = self.failed[n] = "not sent, nothing changed: he still has a window to get through. This line would replace the climb (he stops on the sill or walks round the house); send it once he is through"
                         continue
@@ -764,8 +767,9 @@ class Squad:
                     if rough and (drawn := chart.hug(self.plan, line[-1], goal, rough)):
                         pts, o = drawn, "line " + " ".join("%.2f %.2f" % tuple(p) for p in drawn)
                         walked = [line[-1], *drawn]
+                    shut = {r[0] for r in self.game.state()["doors"] if r[2] and not r[1] and not r[3]}  # 现在还锁着、没开没砸掉的
                     for d in self.plan.doors.values():
-                        if "locked" in d.get("what", "") and crosses(d, walked):
+                        if d.get("id") in shut and crosses(d, walked):
                             self.hints[n] = "; ".join(filter(None, (self.hints.get(n), f"the way to ({goal[0]:.1f},{goal[1]:.1f}) goes through the LOCKED door ({d['x']:.1f},{d['z']:.1f}), he has to force it; for another way write the points yourself")))
                 line += pts
             out.append(o)
@@ -922,7 +926,7 @@ class Squad:
             if m["hp"] <= 0:
                 out.append(f"{who} DOWN")
                 continue
-            out.append(f"{who} ({m['x']:.1f},{m['z']:.1f}) hp {m['hp']:.0f} ammo {m['ammo']}" + (f"+{m['shells']} grenades" if m["shells"] else "") + f" facing {WAYS[round(math.degrees(math.atan2(m['face'][1], m['face'][0])) / 30) % 12]} cover {faces(m['cover'])}"
+            out.append(f"{who} ({m['x']:.1f},{m['z']:.1f}) hp {m['hp']:.0f} ammo {m['ammo']}" + (f"+{m['shells']} grenades" if m["shells"] else "") + f" facing {WAYS[round(math.degrees(math.atan2(m['face'][1], m['face'][0])) / 30) % 12]} cover {faces(m['cover'])}{'' if m.get('free', 1) else ' VIP, NOT under your control until a trooper reaches him'}"
                        + "".join(f" {t}" for k, t in STATE if m[k]) + (" SUPPRESSED" if m["supp"] else "") + (" " + DOING[m["doing"]] if m["doing"] in DOING else "") + (f" ({m['rest'] / 1000:.1f}s of {m['need'] / 1000:.0f}s left)" if m["rest"] else "")
                        + (" moving" if m["left"] > 1 else "") + (f"; next: {todo}" if todo else ""))
         for p in s["seen"]:
