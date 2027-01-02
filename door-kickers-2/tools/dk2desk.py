@@ -42,6 +42,8 @@ _told = globals().get("_told")  # 已经发过战报的那一局
 _heard = globals().get("_heard")  # watch() 已经告诉过模型的：两次 watch 之间发生的事留到下一次报
 PER_MAN = 3  # 放行门槛：平均每个活人这么多分，挡掉走一步试一步的小计划
 MERGE = 4.0  # 走路每离上一个计分点这么多米记 1 分，碎步合起来算
+FEW = 3  # 打到只剩这么几个人，逐间搜屋：一扇门、一间屋的完整动作就算一套
+COVER = {"look", "face", "strafe"}  # 架枪：收尾时不走动的人这样写也算有事干
 _weight = globals().get("_weight") or {}  # 队员号 → 这一局计划的分量
 _anchor = globals().get("_anchor") or {}  # 队员号 → (上一个计分点, 站过位的门窗)
 # 只改状态、朝向的步子不算动作
@@ -316,7 +318,7 @@ def _thin(text, q, s):
     alive = [ids[m["id"]] for m in s["me"] if _mine(m) and m["id"] in ids]
     where, openings = _where(q, s), _openings(q)
     at = {n: (where[n], set()) for n in alive}
-    got, moved = dict.fromkeys(alive, 0), set()
+    got, moved, covering, acted = dict.fromkeys(alive, 0), set(), set(), False
     for line in text.splitlines():
         m = re.match(r"(?i)\s*\+?\s*(all|\d[\d,\s]*?)\s*:\s*(.+)", line)
         if not m:
@@ -327,12 +329,21 @@ def _thin(text, q, s):
                 continue
             units, here = _weigh(steps, at[n][0], openings, at[n][1])
             got[n], at[n] = got[n] + units, (here, at[n][1])
-            if any(t.split()[0].lower() not in STANCE for t in steps):
+            verbs = {t.split()[0].lower() for t in steps}
+            if verbs - STANCE:
                 moved.add(n)
+            if verbs & COVER:
+                covering.add(n)
+            acted = acted or bool(verbs - STANCE - {"to", "path"})
     need = PER_MAN * len(alive)
     if len(moved) == len(alive) and sum(got.values()) >= need:
         return ""
-    return f"error: new plan too small. Need at least {need} in total and a real step for every living trooper; {_scale(got)}"
+    few = 0 < len(alive) <= FEW
+    if few and len(moved | covering) == len(alive) and moved and (acted or sum(got.values()) >= PER_MAN):
+        return ""
+    mop = (f" With {len(alive)} left it is also enough to have one action (open, kick, breach, enter, climb, throw, arrest...) or {PER_MAN} points in total, "
+           "with every trooper either moving, acting or covering (look, face, strafe)." if few else "")
+    return f"error: new plan too small. Need at least {need} in total and a real step for every living trooper; {_scale(got)}.{mop}"
 
 
 def _hp(q, s):
