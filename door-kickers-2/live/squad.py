@@ -684,10 +684,16 @@ class Squad:
             if m := re.fullmatch(r"(go|line) ([-\d. ]+)", o):
                 v = [float(w) for w in m[2].split()]
                 pts = list(zip(v[::2], v[1::2]))
-                if m[1] == "go" and len(pts) == 1 and math.dist(line[-1], pts[0]) > 1:
-                    rough = self.game.ask("route", *line[-1], *pts[0])["route"]
-                    drawn = chart.hug(self.plan, line[-1], pts[0], [tuple(p) for p in rough]) if rough and math.dist(rough[-1], pts[0]) < 1 else None
-                    if drawn:
+                if m[1] == "go" and len(pts) == 1:
+                    want = pts[0]
+                    goal = self._standable(want)
+                    rough = [tuple(p) for p in self.game.ask("route", *line[-1], *goal)["route"]] if math.dist(line[-1], goal) > 1 else []
+                    if rough and math.dist(rough[-1], goal) >= 1:  # 走不到：下一段要从他真能到的地方画起，不然穿墙画不出来、后面全卡住
+                        goal = rough[-1]
+                    if math.dist(want, goal) > 0.5:
+                        self.hints[n] = "; ".join(filter(None, (self.hints.get(n), f"({want[0]:.1f},{want[1]:.1f}) cannot be stood on or walked to, he goes to ({goal[0]:.1f},{goal[1]:.1f}) instead")))
+                    pts, o = [goal], "go %.2f %.2f" % goal
+                    if rough and (drawn := chart.hug(self.plan, line[-1], goal, rough)):
                         pts, o = drawn, "line " + " ".join("%.2f %.2f" % tuple(p) for p in drawn)
                 line += pts
             out.append(o)
@@ -696,6 +702,14 @@ class Squad:
             went |= {self.plan.room_at(a[0] + (b[0] - a[0]) * j / k, a[1] + (b[1] - a[1]) * j / k) for j in range(1, k + 1)}
         self.visits, self.line = went, line
         return "; ".join(out)
+
+    def _standable(self, at):
+        """点在桌子、墙里站不了人时，换成最近能站的地方。"""
+        plan = self.plan
+        i = next(plan._box(*at, 0, 0), None)
+        if i is not None and plan.free[i]:
+            return at
+        return min((plan.xz(i) for i in plan._box(*at, 2.5, 2.5) if plan.free[i]), key=lambda p: math.dist(p, at), default=at)
 
     def _close(self, d, at):
         """面朝门时，他离左边近还是右边近。"""
