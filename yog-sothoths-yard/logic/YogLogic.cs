@@ -250,8 +250,7 @@ public class Logic
             Application.runInBackground = true;
             QualitySettings.vSyncCount = 0;
             Application.targetFrameRate = 30;
-            // 静音守候挂好后 yog.py 才放这个记号：声音只进虚拟声卡给录像，扬声器一直静音
-            AudioListener.volume = System.IO.File.Exists(@"D:\claude-tmp\yog\sound-on") ? 1f : 0f;
+            AudioListener.volume = 0f;
         }
     }
 
