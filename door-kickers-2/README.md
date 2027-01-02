@@ -1,6 +1,6 @@
 # 破门而入 2：实时指挥
 
-给每个队员单独下令，不经过鼠标、镜头和选中状态。几个控制者可以同时连进同一局，各管各的人，不用暂停。控制者可以是脚本、训练出来的策略，也可以是大模型。
+给每个队员单独下令，不经过鼠标、镜头和选中状态。几个控制者可以同时连进同一局，各管各的人，不用暂停。控制者可以是脚本、训练出来的策略，也可以是大模型（[怎么让大模型打](#让大模型打)）。
 
 ```text
 1: to door3 left, kick, flash, enter NE, face door5
@@ -25,7 +25,8 @@
 先启动 Steam，在 `live` 目录运行：
 
 ```powershell
-python game.py start --place 0,0,1280,720    # 开游戏并装插件，第一次会自动编译
+python game.py start --place 0,0,1280,720    # 开游戏并装插件，第一次会自动编译；--new 从空档开始
+python squad.py missions                     # 关卡列表、星数、哪些包锁着
 python squad.py enter 2                      # 进第 2 号关卡，用上次的队伍，停在 0 秒
 python squad.py map                          # 门、窗、房间的编号
 python squad.py say "1: to door2 left" "2: to door2 right"
@@ -50,6 +51,19 @@ for state in blue.watch():       # 每帧一份
 ```
 
 步骤、坐标命令和状态字段见[协议](docs/live.md)。
+
+## 让大模型打
+
+先装好 [llm-desk](../llm-desk/)。游戏要用插件开，不要用 llm-desk 的 `desk.py start`（那样写的是你的原存档）：
+
+```powershell
+cd door-kickers-2\live
+python game.py start --new --place 0,0,1280,720
+cd ..\..\llm-desk
+.venv\Scripts\python tools\master.py
+```
+
+模型拿到的是和 `squad.py` 同一套命令（进关、下令、观战、看战报），不点鼠标。开场说明在 [prompt.md](prompt.md)。
 
 | 环境变量 | 作用 | 默认 |
 |---|---|---|

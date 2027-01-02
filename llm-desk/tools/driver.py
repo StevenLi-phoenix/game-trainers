@@ -46,7 +46,7 @@ def main():
             if not desk.pid(game):
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
                 break
-            if watch.stuck():
+            if desk.INFO[game].get("revive", True) and watch.stuck():
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True)
                 watch.revive()
                 t0 = 0  # 不算秒退

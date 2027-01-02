@@ -105,13 +105,15 @@ typedef void (*Plain)();
 typedef unsigned short (*CoverOf)(const V2* at, const V2* shield, int angle);
 typedef bool (*CanSee)(const V2* from, const V2* to);
 typedef bool (*CanJump)(V2* from, V2* way, float reach, V2* land);
+typedef bool (*Locked)(void* client, void* bundle);
+typedef bool (*Done)();
 
 static struct {
     StartEdit start; FinishEdit finish; DeleteFrom cut; AddTo add; Notify notify;
     WpFn create, wpdelete; FindPath path; Validate validate; ClosestCell closest; IsClear clear; ThrowFrom thrown;
     Game deploy, restart, exitmap; GameBool pause, resume; GameInt gocode; Mission mission; Ask frozen; Fits fits; Event event;
     SlotTrooper trooper; SlotPut put; Game unput; SlotFits slotfits; Supply supply; TrooperClass tclass; Deploying deploying; Ask ours;
-    Default standard; Change change; Write bits; SniperSees sees; Int conceal; Def def; Doctrine doctrine; SlotName slotname; Shelf shelf; Cost price; Equip equip; SquadOf squad; Plain save; CanJump canjump; CoverOf cover; CanSee cansee;
+    Default standard; Change change; Write bits; SniperSees sees; Int conceal; Def def; Doctrine doctrine; SlotName slotname; Shelf shelf; Cost price; Equip equip; SquadOf squad; Plain save; CanJump canjump; CoverOf cover; CanSee cansee; Locked locked; Done lessondone; Plain lessonexit;
     void **client, **server, **common, **gui, **potential;
     void **tHuman, **tDoor, **tWindow, **tAction, **tZone, **tWall, **tDrapes, **tBomb, **tShot, **tTarget, **tSwitch, **tMount, **tCharge, **tSniper;
     void* squads;
@@ -131,6 +133,7 @@ static struct {
     int skills, vip, breakable, objective, kaboom, ready, scenarioType, squadId, phys;
     int shotOwner, shotGear, camMoves, camera, camPos, camReal, camAngles, camPush, camFov, camAspect, camMin, camBounds, camPitch, wheelStart, wheelLength, speed, defuse, defuseAll, defuseLeft, dmgWeapon, dmgOwner, dmgFrom, dmgDir, dmgCrit, dmgArmor, dmgBroke, dmgShield, dmgType;
     int snTarget, snHit, snCover, snAim, snReload, snData, snFrom;
+    int bundles, bundleType, bundleUnlock, bundleMaps, bundleHidden;
 } F;
 
 static void load_game() {
@@ -178,6 +181,9 @@ static void load_game() {
     G.squad = fn<SquadOf>("Roster::GetSquadForTrooper");
     G.save = fn<Plain>("Roster::Save");
     G.canjump = fn<CanJump>("Human_CanJump");
+    G.locked = fn<Locked>("GameClient::IsMapsBundleLocked");
+    G.lessondone = fn<Done>("Tutorial_IsComplete");
+    G.lessonexit = fn<Plain>("Tutorial_OnMapExit");
     u8* lesson = (u8*)fn<Plain>("GameClient::CanShowTutorial");  // 进关时的教学弹窗会盖住整个画面：让它总是答“不用放”
     DWORD old;
     if (VirtualProtect(lesson, 3, PAGE_EXECUTE_READWRITE, &old)) {
@@ -243,6 +249,8 @@ static void load_game() {
     O(kaboom, "Timebomb_Client.m_timeUntilKaboom"); O(ready, "ExplosiveCharge_Client.m_ready"); O(scenarioType, "sScenario.type"); O(squadId, "GameGUI.m_deployedSquadId"); O(follow, "Human_Client.m_followTargetId");
     O(snTarget, "SniperPosition_Client.m_currentTarget"); O(snHit, "SniperPosition_Client.m_canHitTarget"); O(snCover, "SniperPosition_Client.m_targetInCover");
     O(snAim, "SniperPosition_Client.m_aimStartTime"); O(snReload, "SniperPosition_Client.m_reloadTime"); O(snData, "SniperPosition_Client.data"); O(snFrom, "SniperPosition_Client.m_shotPosition");
+    O(bundles, "GameClient.m_mapBundles"); O(bundleType, "GameClient::sMapBundle.type"); O(bundleUnlock, "GameClient::sMapBundle.unlockedBy");
+    O(bundleMaps, "GameClient::sMapBundle.mapIndices"); O(bundleHidden, "GameClient::sMapBundle.hideInUI");
     O(pfW, "Pathfinder.m_width"); O(pfH, "Pathfinder.m_height"); O(pfCells, "Pathfinder.m_cellFlags");
     if (num("sizeof.sActionWP") != sizeof(Act) || num("sActionWP.slot") != offsetof(Act, slot) || num("sActionWP.wpIndex") != offsetof(Act, index)) cfg_bad = true;
 }
@@ -1429,10 +1437,29 @@ static void handle(Peer* p, const string& line) {
             put(s, "%s{\"i\":%d,\"troops\":%d,\"file\":", i ? "," : "", i, at<int>(l[i], F.scenario + 4)), s += quote(at<char*>(l[i], F.mapFile)) + ",\"name\":" + quote(at<char*>(l[i], F.mapName)) + "}";
         return answer(p, tag, "", s + "]");
     }
+    if (verb == "packs") {  // 关卡包，顺序就是选关界面的顺序；locked 用游戏自己的判断
+        string s = ",\"packs\":[";
+        int n = at<int>(c, F.bundles + 0x10);
+        void** l = at<void**>(c, F.bundles + 8);
+        for (int i = 0; i < n; i++) {
+            put(s, "%s{\"type\":%d,\"hidden\":%d,\"locked\":%d,\"after\":", i ? "," : "", at<int>(l[i], F.bundleType), at<bool>(l[i], F.bundleHidden), G.locked(c, l[i]));
+            s += quote((char*)l[i] + F.bundleUnlock) + ",\"maps\":[";
+            int m = at<int>(l[i], F.bundleMaps + 0x10);
+            for (int j = 0; j < m; j++) put(s, "%s%d", j ? "," : "", at<int*>(l[i], F.bundleMaps + 8)[j]);
+            s += "]}";
+        }
+        return answer(p, tag, "", s + "]");
+    }
     if (verb == "mission") {
         int i = -1;
         in >> i;
         if (i < 0 || i >= at<int>(c, F.mapList + 0x10)) return answer(p, tag, "no such mission");
+        for (int k = 0; k < at<int>(c, F.bundles + 0x10); k++) {  // 只看单人包：隐藏的联机包里什么关都有，从不上锁
+            void* b = at<void**>(c, F.bundles + 8)[k];
+            if (at<int>(b, F.bundleType) != (int)num("MAPBUNDLE_SINGLE") || at<bool>(b, F.bundleHidden)) continue;
+            for (int j = 0; j < at<int>(b, F.bundleMaps + 0x10); j++)
+                if (at<int*>(b, F.bundleMaps + 8)[j] == i && G.locked(c, b)) return answer(p, tag, "this mission pack is still locked");
+        }
         at<int>(c, F.mapIndex) = i;
         G.mission(*G.gui, i, false);
         return answer(p, tag, "");
@@ -1793,6 +1820,8 @@ static BOOL WINAPI my_Swap(HDC dc) {
     frames++;
     keep_map();
     keep_story();
+    // 教学关的分步引导只认鼠标点选，用命令做不出来，会一直不让开始：用游戏退出关卡时的那个函数收掉引导，敌人和胜负条件不变
+    if (running() && !G.lessondone()) G.lessonexit(), say("收掉了教学引导");
     static LONGLONG before = now();
     LONGLONG here = now();
     keep_eye(std::min(.1f, (float)(here - before) / freq));
@@ -1836,7 +1865,9 @@ static void adopt(HWND h, int w) {
     if (win || !h || w < 300) return;
     win = h;
     real_Proc = (WNDPROC)SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)my_Proc);
-    SetWindowTextW(h, L"破门而入 2（实时指挥插件控制中）");
+    wchar_t title[200] = L"破门而入 2（实时指挥插件控制中）";
+    if (cfg.count("title")) MultiByteToWideChar(CP_UTF8, 0, cfg["title"].c_str(), -1, title, 200);
+    SetWindowTextW(h, title);
     say("窗口 %p 宽 %d", h, w);
 }
 static HWND WINAPI my_CreateA(DWORD ex, LPCSTR c, LPCSTR t, DWORD st, int x, int y, int w, int h, HWND p, HMENU m, HINSTANCE i, LPVOID d) {

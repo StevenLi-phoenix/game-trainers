@@ -10,6 +10,7 @@
 import math
 import re
 import time
+from pathlib import Path
 
 from client import Game, Refused
 
@@ -112,7 +113,7 @@ class Plan:
     """关卡的门、房间。"""
 
     def __init__(self, m):
-        self.w, self.h, self.cell = m["w"], m["h"], m["cell"]
+        self.w, self.h, self.cell, self.title = m["w"], m["h"], m["cell"], Path(m["file"]).stem
         self.free = [c in "02" for c in m["grid"]]
         self.rescue, self.walls, self.goal = m["rescue"], [w for w in m["walls"] if w[5]], GOALS.get(m["goal"], "")
         # 扔得过去或打得穿的围墙：首尾相接的并成一段
@@ -249,7 +250,7 @@ class Plan:
                 continue  # 墙外走不进去的空地
             p = [self.xz(i) for i in cells]
             rooms.append(f"room{r} x {min(a for a, _ in p):.1f}..{max(a for a, _ in p):.1f} z {min(b for _, b in p):.1f}..{max(b for _, b in p):.1f} {len(cells) * self.cell ** 2:.0f}m2")
-        return "\n".join([f"GOAL: {self.goal}"] * bool(self.goal) + doors + rooms + [f"fence ({a:.1f},{b:.1f})-({c:.1f},{d:.1f}) {high:.1f}m high" + (" throw over it" if high < 3 else "") + through(flags) for a, b, c, d, flags, high in self.fences] + [f"extraction zone ({x:.1f},{z:.1f})" for x, z in self.rescue])
+        return "\n".join([f"MISSION: {self.title}"] + [f"GOAL: {self.goal}"] * bool(self.goal) + doors + rooms + [f"fence ({a:.1f},{b:.1f})-({c:.1f},{d:.1f}) {high:.1f}m high" + (" throw over it" if high < 3 else "") + through(flags) for a, b, c, d, flags, high in self.fences] + [f"extraction zone ({x:.1f},{z:.1f})" for x, z in self.rescue])
 
 
 class Squad:
@@ -796,14 +797,47 @@ def enter(name, index, team=(), go=True):
     g = Game(name)
     while g.state()["screen"] not in (3, 8):
         time.sleep(0.3)
+    want = next((m["file"] for m in g.ask("missions")["missions"] if m["i"] == index), None)
     g.ask("mission", index)
-    time.sleep(0.5)
-    while g.state()["screen"] != 8:
-        time.sleep(0.2)
-    time.sleep(0.5)
+    end = time.time() + 60
+    while True:  # 在关里换关时，画面号一直是 8：等地图真的换成要进的那张
+        time.sleep(0.5)
+        try:
+            if g.state()["screen"] == 8 and g.ask("map")["file"] == want:
+                break
+        except Refused:
+            pass  # 还在载入
+        if time.time() > end:
+            raise Refused(f"mission {index} did not load within 60 s")
     if team:
         pick(g, team)
     return begin(g) if go else g
+
+
+def stars():
+    """打过的关卡和星数：游戏自己记在存档副本里的成绩，和选关界面上看到的一样。"""
+    from game import SAVES, WORK
+    f = WORK / "profile" / SAVES / "mapsaves.xml"
+    x = f.read_text("utf-8", "replace") if f.exists() else ""
+    return {m[1]: int(m[2]) for m in re.finditer(r'<Map name="([^"]+)"[^>]*?\bstars="(\d+)"', x)}
+
+
+def missions(g):
+    """单人关卡，按选关界面的顺序分包：编号、文件名、星数；锁着的包写明还差什么。"""
+    names = {m["i"]: m for m in g.ask("missions")["missions"]}
+    got, out, solo = stars(), [], [p for p in g.ask("packs")["packs"] if p["type"] == 3 and not p["hidden"] and p["maps"]]
+    stem = lambda i: Path(names[i]["file"]).stem
+    for n, p in enumerate(solo, 1):
+        rows = [f"  {i:3} {stem(i)}  " + (f"{got[names[i]['file']]} stars" if names[i]["file"] in got else "not won") for i in p["maps"] if i in names]
+        won = sum(names[i]["file"] in got for i in p["maps"] if i in names)
+        need = p["after"]
+        if need.startswith("@"):
+            need = "the pack before it is completed"
+        elif p["locked"]:
+            need = f"{need} are won in total"
+        out.append(f"pack {n}: {won}/{len(rows)} won" + (f", LOCKED until {need}" if p["locked"] else ""))
+        out += [] if p["locked"] else rows
+    return "\n".join([f"{len(got)} missions won, {sum(got.values())} stars"] + out)
 
 
 def begin(g):
@@ -881,7 +915,8 @@ def equip(g, who, slot, item):
             g.ask("assign", i, j)
 
 
-CLI = """squad.py enter 1 [Support Assault ...]    enter mission 1 and deploy, stops at 0 s
+CLI = """squad.py missions    single missions in order: number, stars, which packs are locked
+squad.py enter 1 [Support Assault ...]    enter mission 1 and deploy, stops at 0 s
 squad.py prep 1    stop at deployment: lineup, then pick NAME[@spot] ..., shelf NAME [slot], equip NAME slot ITEM, deploy
 squad.py map | report | log [DEBUG|INFO|WARN|ERROR] | gear | spot door3 | cover room2 from door3
 squad.py say "1: to door3 left, kick" ["2: ..."] | code A | pause | resume | restart
@@ -902,6 +937,8 @@ def main(a):
         equip(Game("lead"), rest[0], rest[1], " ".join(rest[2:]))
     elif what == "deploy":
         begin(Game("lead"))
+    elif what == "missions":
+        print(missions(Game("lead")))
     elif what in ("pause", "resume", "restart"):
         Game("lead").ask(what)
     elif what == "code":

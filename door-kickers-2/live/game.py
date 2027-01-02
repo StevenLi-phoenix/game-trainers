@@ -1,6 +1,6 @@
 """《破门而入 2》实时指挥：准备存档副本、从 Steam 开游戏、装插件。
 
-python game.py start [--place x,y,宽,高] [--fps 30] [--sound]
+python game.py start [--place x,y,宽,高] [--fps 30] [--sound] [--new]     --new：存档副本还没有时建一个空的（只带设置，不带进度）
 python game.py stop          只关 start 开的那一个
 python game.py reload        改完 dk2live.cpp 以后用：编译、换掉正在跑的插件，游戏和当前这局都不停
 python game.py shot 图.png
@@ -32,7 +32,7 @@ FUNCTIONS = """Human_Client::StartPathEdit Human_Client::FinishPathEdit Human_Cl
 Human_Client::NotifyServerOfPathModification ActionWP_Client::RequestActionWaypointCreation ActionWP_Client::OnDelete
 Pathfinder::GetPath Pathfinder::ValidatePathEndpoints Pathfinder::ClosestEmptyCell Pathfinder::IsPointClear
 FindGrenadeThrowOrigin GameClient::OnDeployRequest GameClient::DoRestartMap GameClient::DoExitMap GameClient::Pause GameClient::Resume
-GameClient::ExecuteGoCode GameClient::CanShowTutorial GameGUI::OnMissionPlay g_pGameClient g_pGameServer g_pGameCommon g_pGameGUI ActionWP_Client::s_potential
+GameClient::ExecuteGoCode GameClient::CanShowTutorial GameClient::IsMapsBundleLocked Tutorial_IsComplete Tutorial_OnMapExit GameGUI::OnMissionPlay g_pGameClient g_pGameServer g_pGameCommon g_pGameGUI ActionWP_Client::s_potential
 Human_Client::Type Door_Client::Type Window_Client::Type ActionWP_Client::Type RescueZone_Client::Type GameServer::IsGamePaused Door_Client::CanUseEquipment
 Entity_Common::Net_AddReliableEvent GameGUI::sDeploySlot::GetTrooper GameGUI::sDeploySlot::Deploy GameGUI::sDeploySlot::Undeploy
 GameGUI::sDeploySlot::IsOurs TrooperPassesDeployConstraints GameGUI::Deploy_GetNumSupplyDeployed ObjectLibrary::GetTrooperClass GameClient::IsDeploying
@@ -101,6 +101,8 @@ def settings(exe, profile, fps):
     from symbols import Symbols
     s = Symbols(exe)
     out = {"port": PORT, "fps": fps, "profile": str(profile)}
+    if os.environ.get("DK2_TITLE"):
+        out["title"] = os.environ["DK2_TITLE"]
     for n in FUNCTIONS:
         out[n] = s.rva(n)
     source = (HERE / "dk2live.cpp").read_text("utf-8")
@@ -116,27 +118,40 @@ def settings(exe, profile, fps):
             out[n] = s.offset(n)
     out["sizeof.sActionWP"] = s.size("sActionWP")
     out["CGAMESTATE_RUNNING"] = s.values("GameClient::eCGameState")["CGAMESTATE_RUNNING"]
+    out["MAPBUNDLE_SINGLE"] = s.values("GameClient::eBundleType")["MAPBUNDLE_SINGLE"]
     return out
 
 
-def profile(place, sound):
-    """第一次从现有存档复制一份；以后一直用这份。窗口化、静音写在副本的设置里。"""
+def setting(x, tag, key, value):
+    """改设置里的一项；原来没写这一项（旧版本的设置文件）就补上。"""
+    x, n = re.subn(rf'(<{tag}\b[^>]*?\b{key}=")[^"]*', rf"\g<1>{value}", x)
+    if not n:
+        x, n = re.subn(rf"<{tag}\b", f'<{tag} {key}="{value}"', x, count=1)
+    return x if n else x.replace("</Options>", f'    <{tag} {key}="{value}"/>\n</Options>')
+
+
+def profile(place, sound, new=False):
+    """游戏用的存档副本。没有就建：默认复制现有存档；new=True 只带设置（画面、语言、模组），不带任何进度。
+    已经有的副本接着用。窗口化、静音、关云同步写在副本的设置里，第一次启动就生效。"""
     root = WORK / "profile"
     mine, real = root / SAVES, Path(os.environ["LOCALAPPDATA"]) / SAVES
+    f = mine / "options.xml"
     if not mine.exists():
         mine.parent.mkdir(parents=True, exist_ok=True)
-        if real.exists():
+        if real.exists() and not new:
             shutil.copytree(real, mine, ignore=shutil.ignore_patterns("replays", "log*.txt", "steam_autocloud.vdf"))
         else:
             mine.mkdir()
-    f = mine / "options.xml"
+            old = real / "options.xml"
+            x = old.read_text("utf-8") if old.exists() else '<Options game="DoorKickers2" fileVersion="2">\n</Options>\n'
+            f.write_text(re.sub(r'\s(lastPlayed\w+|lastUsedSquadId)="[^"]*"', "", x), "utf-8")
     if f.exists():
         x = f.read_text("utf-8")
         for tag, key, value in (("Video", "width", place[2]), ("Video", "height", place[3]), ("Video", "mode", 0), ("Video", "maxFPS", 240), ("Video", "vsync", 0),
                                 ("Video", "skipLogo", "true"), ("Sound", "masterVolume", 1 if sound else 0), ("Sound", "muteInBackground", "false"),
                                 ("Game", "lockCursorInBorderless", "false"), ("Game", "cloudSync", "false"),
                                 ("Bootseq", "value", 2)):  # 2 = 上次正常启动；否则游戏会把画面设置还原成全屏
-            x = re.sub(rf'(<{tag}\b[^>]*?\b{key}=")[^"]*', rf"\g<1>{value}", x)
+            x = setting(x, tag, key, value)
         f.write_text(x, "utf-8")
     return root
 
@@ -164,12 +179,12 @@ def kill(p):
     k.CloseHandle(h)
 
 
-def start(place, fps=30, sound=False):
+def start(place, fps=30, sound=False, new=False):
     import inject
     if pid():
         raise SystemExit("the game is already running and was not started here, close it first")
     dll = build()
-    root = profile(place, sound)
+    root = profile(place, sound, new)
     configure(root, fps)
     subprocess.Popen([str(config.steam() / "steam.exe"), "-applaunch", str(APP)])
     end = time.time() + 90
@@ -219,9 +234,10 @@ if __name__ == "__main__":
     a.add_argument("--place", default="0,0,1280,720")
     a.add_argument("--fps", type=int, default=30)
     a.add_argument("--sound", action="store_true")
+    a.add_argument("--new", action="store_true")
     a = a.parse_args()
     if a.what == "start":
-        print("pid", start([int(v) for v in a.place.split(",")], a.fps, a.sound), "port", PORT)
+        print("pid", start([int(v) for v in a.place.split(",")], a.fps, a.sound, a.new), "port", PORT)
     elif a.what == "stop":
         mine = json.loads((WORK / "game.json").read_text("utf-8"))["pid"]
         if pid() != mine:

@@ -1,0 +1,9 @@
+{
+  "id": "dk2",
+  "name": "破门而入 2",
+  "exe": "DoorKickers2.exe",
+  "appid": 1239080,
+  "say_port": 47915,
+  "cursor": false,
+  "revive": false
+}

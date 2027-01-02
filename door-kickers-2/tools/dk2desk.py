@@ -1,0 +1,217 @@
+"""给大模型用的命令层：把 live/squad.py 包成一组函数，名字和输出全是英文。
+
+llm-desk 通过 tools/cmd_dk2.py 载入它；每个名字既是 `python game.py <名字> …`，也是模型 Python 会话里的同名函数。
+不动鼠标键盘。读状态时窗口亮绿框（llm-desk 传进来的 flash）。
+"""
+import importlib
+import io
+import re
+import sys
+import time
+from pathlib import Path
+
+LIVE = Path(__file__).resolve().parents[1] / "live"
+if str(LIVE) not in sys.path:
+    sys.path.insert(0, str(LIVE))
+import client  # noqa: E402
+import squad  # noqa: E402
+
+NO_MOUSE = ("click", "rat", "dclick", "drag", "rdrag", "hover", "key", "hold", "wheel", "mouse")
+COMMANDS = ("missions", "enter", "prep", "pick", "shelf", "equip", "deploy", "layout", "report", "log", "gear", "spot", "cover",
+            "say", "watch", "code", "pause", "resume", "restart", "camera", "steps") + NO_MOUSE
+LINE = re.compile(r"(?i)\s*\+?\s*(all|\d[\d,\s]*|sniper|hostage\s*\d+)\s*:")
+
+# 模块被重新载入时这些要留着：连接数有上限
+_g = globals().get("_g")
+_q = globals().get("_q")
+_seen = globals().get("_seen")
+
+
+def _fresh():
+    """live 里的代码改过就换上新的。"""
+    global _g, _q, _seen
+    now = tuple((LIVE / f).stat().st_mtime_ns for f in ("squad.py", "client.py"))
+    if _seen and now != _seen:
+        importlib.reload(client)
+        importlib.reload(squad)
+        _g = _q = None
+    _seen = now
+
+
+def _game():
+    global _g
+    if _g is None:
+        _g = client.Game("llm")
+    return _g
+
+
+def _squad():
+    global _q
+    if _g is not None and _g.state()["screen"] != 8:
+        raise ValueError('not in a mission; see missions(), then enter(number)')
+    if _q is not None and _q.plan.title != Path(_q.game.map()["file"]).stem:  # 别的进程换过关
+        _forget()
+    if _q is None:
+        _game()
+        _q = squad.Squad("llm")
+    return _q
+
+
+def _forget():
+    global _q
+    if _q is not None:
+        _q.game.sock.close()
+        _q = None
+
+
+def _enter(rest, go):
+    _forget()
+    g = squad.enter("llm-enter", int(rest[0]), rest[1:], go=go)
+    g.sock.close()
+    if not go:
+        return squad.lineup(_game())
+    q = _squad()
+    return "\n".join([q.plan.table(), q.report(), "GEAR:", q.gear(), "Time is stopped at 0 s. Give orders, then watch()."])
+
+
+def _busy(s):
+    return {m["id"] for m in s["me"] if m["hp"] > 0 and (m["left"] > 1 or any(a[1] == m["id"] and a[2] not in (4, 5, 6) for a in s["acts"]))}
+
+
+def _watch(rest):
+    """让游戏跑着，直到有事发生。rest：秒数、"pause"（返回前暂停）、级别（到这个级别的战报才叫醒）。"""
+    seconds = next((float(w) for w in rest if re.fullmatch(r"\d+(\.\d+)?", w)), 10.0)
+    level = next((w.upper() for w in rest if w.upper() in squad.LEVELS), "INFO")
+    pause = any(w.lower() == "pause" for w in rest)
+    q = _squad()
+    s = q.game.state()
+    if "end" in s:
+        return q.report(s)
+    first = last = s["story"]
+    known = {p["id"] for p in s["seen"] if p["kind"] == 1}
+    busy = _busy(s)
+    if s["paused"]:
+        q.game.resume()
+    inbox, end, why = Path.cwd() / "inbox.txt", time.time() + min(seconds, 60), "time is up"
+    feed = q.watch(3)
+    try:
+        for s in feed:
+            if s["screen"] != 8:
+                return "left the mission"
+            if "end" in s:
+                why = "mission over"
+                break
+            new = {p["id"] for p in s["seen"] if p["kind"] == 1 and not p["down"]} - known
+            if new:
+                why = "new enemy in sight: " + " ".join(map(str, sorted(new)))
+                break
+            if s["story"] > last:
+                if q.story(level, last):
+                    why = "something happened"
+                    break
+                last = s["story"]
+            if busy and not _busy(s):
+                why = "everyone finished his orders"
+                break
+            if time.time() >= end or inbox.exists():
+                break
+    finally:
+        feed.close()
+    if pause and "end" not in s:
+        q.game.pause()
+    news = q.story("INFO", first)
+    return "\n".join([f"STOPPED WATCHING: {why}"] + ([news] if news else []) + [q.report()])
+
+
+def _say(rest):
+    lines = []
+    for w in rest:  # 有人把一行拆成几个参数传进来时接回去
+        if lines and not LINE.match(w):
+            lines[-1] += " " + w
+        else:
+            lines += w.splitlines()
+    q = _squad()
+    return "\n".join(f"{n}: {r}" for n, r in q.say("\n".join(lines)).items()) or "nothing to do"
+
+
+def _do(cmd, rest):
+    if cmd in NO_MOUSE:
+        return "error: there is no mouse or keyboard here, give orders with say()"
+    if cmd == "steps":
+        return squad.STEPS
+    if cmd == "missions":
+        return squad.missions(_game())
+    if cmd in ("enter", "prep"):
+        if not rest:
+            return "error: which mission? see missions()"
+        return _enter(rest, cmd == "enter")
+    if cmd == "pick":
+        squad.pick(_game(), rest)
+        return squad.lineup(_game())
+    if cmd == "shelf":
+        return squad.shelf(_game(), *rest)
+    if cmd == "equip":
+        squad.equip(_game(), rest[0], rest[1], " ".join(rest[2:]))
+        return "equipped"
+    if cmd == "deploy":
+        _forget()
+        squad.begin(_game())
+        return "deployed, time is stopped at 0 s\n" + _squad().report()
+    if cmd in ("pause", "resume"):
+        _game().ask(cmd)
+        return cmd + "d"
+    if cmd == "restart":
+        _game().ask("restart")
+        _forget()
+        time.sleep(1.5)
+        return "restarted, time is stopped at 0 s, no orders are left\n" + _squad().report()
+    if cmd == "code":
+        _game().code(rest[0].upper())
+        return "code " + rest[0].upper()
+    if cmd == "watch":
+        return _watch(rest)
+    if cmd == "say":
+        return _say(rest)
+    q = _squad()
+    if cmd == "layout":
+        return q.plan.table()
+    if cmd == "report":
+        return q.report()
+    if cmd == "log":
+        return q.story(*[w.upper() for w in rest[:1]]) or "nothing yet"
+    if cmd == "gear":
+        return q.gear()
+    if cmd == "spot":
+        return q.spot(" ".join(rest))
+    if cmd == "cover":
+        where, toward = " ".join(rest).split(" from ")
+        return q.cover(where, toward)
+    if cmd == "camera":
+        q.game.ask("camera", {"auto": "on", "off": "off"}.get(rest[0]) or q.people[int(rest[0])])
+        return "camera " + rest[0]
+    return "error: unknown command"
+
+
+def run(cmd, rest, do=None, grab=None, flash=None, pointer=None):
+    out = _run(cmd, rest, flash)
+    if out.startswith("error:") and isinstance(sys.stdout, io.StringIO):  # 在模型的脚本里：没 print 也要让它看到
+        raise RuntimeError(out)
+    return out
+
+
+def _run(cmd, rest, flash):
+    global _g, _q
+    try:
+        _fresh()
+        if flash and cmd in ("missions", "layout", "report", "log", "gear", "spot", "cover", "watch", "enter", "prep", "shelf"):
+            flash()
+        return _do(cmd, [str(w) for w in rest])
+    except client.Refused as e:
+        return f"error: {e}"
+    except ConnectionError as e:
+        _g = _q = None
+        return f"error: {e}"
+    except (ValueError, KeyError, IndexError, OSError) as e:
+        if isinstance(e, KeyError):
+            _forget()
+        return f"error: {type(e).__name__}: {e}"

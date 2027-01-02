@@ -12,6 +12,7 @@
 | [深圳 I/O](../shenzhen-io/) | `shenzhen` |
 | [编程农场](../the-farmer-was-replaced/) | `farmer`，用自己的启动脚本 |
 | [犹格索托斯的庭院](../yog-sothoths-yard/) | 自带启动脚本 |
+| [破门而入 2](../door-kickers-2/) | `dk2`，用自己的启动脚本 |
 
 - 游戏窗口不用在前台，不占用你的鼠标和键盘。
 - 游戏静音、锁 30 帧。截图时窗口闪蓝框，读界面时亮绿框。
