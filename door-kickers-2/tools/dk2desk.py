@@ -17,7 +17,7 @@ import client  # noqa: E402
 import squad  # noqa: E402
 
 NO_MOUSE = ("click", "rat", "dclick", "drag", "rdrag", "hover", "key", "hold", "wheel", "mouse")
-COMMANDS = ("missions", "enter", "prep", "pick", "shelf", "equip", "unlock", "upgrade", "doctrine", "deploy", "layout", "report", "log", "gear", "spot", "cover",
+COMMANDS = ("missions", "enter", "prep", "pick", "shelf", "equip", "unlock", "upgrade", "doctrine", "info", "deploy", "layout", "report", "log", "gear", "spot", "cover",
             "say", "watch", "code", "resume", "restart", "camera", "steps") + NO_MOUSE
 LINE = re.compile(r"(?i)\s*\+?\s*(all|\d[\d,\s]*|sniper|hostage\s*\d+)\s*:")
 
@@ -274,7 +274,9 @@ def _do(cmd, rest):
         return "equipped"
     if cmd == "unlock":
         squad.equip(_game(), rest[0], rest[1], " ".join(rest[2:]), "unlock")
-        return "unlocked and equipped\n" + squad.shelf(_game(), rest[0], rest[1])
+        return "unlocked for the whole squad and equipped on him; others who can use it still need their own equip()\n" + squad.shelf(_game(), rest[0], rest[1])
+    if cmd == "info":
+        return squad.info(" ".join(rest))
     if cmd == "upgrade":
         return squad.upgrade(_game(), rest[0], " ".join(rest[1:]) or None)
     if cmd == "doctrine":

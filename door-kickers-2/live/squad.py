@@ -14,6 +14,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from client import Game, Refused
+import gearinfo
 
 STEPS = """One line per trooper: "1: step, step, ..."  ("1,3: ...", "all: ...", "+1: ..." appends to the current path)
 TARGET = door3 | window2 | room2 [NE] | x z | enemy id
@@ -572,12 +573,14 @@ class Squad:
                         spot = min((p for p in sides.values() if not bare(p)), key=lambda p: math.dist(p, at), default=None)
                         if spot is None:
                             refuse(f"there is no room to stand beside {'window' if gate['pane'] else 'door'} at ({gate['x']:.1f},{gate['z']:.1f}) on this side")
-                else:  # 开着的门、墙头、空地：门两侧和脚下优先，人不动就能扔最好；都不行才在屋里另找一处有掩护的
+                else:  # 开着的门、墙头、空地：门两侧和脚下优先，人不动就能扔最好；不行就在同一间屋 4 米内另找一处有掩护的
                     near = [at] + [p for p in sides.values() if math.dist(p, at) > 0.5]  # 挪不到半米的路，游戏当他没动，后面的动作次序会反
-                    rest_ = sorted((p for i in plan._box(*at, 3, 3) if plan.free[i] and plan.room[i] > 0 and plan.whole[plan.room[i]] == plan.whole.get(plan.room_at(*at)) for p in [plan.xz(i)] if math.dist(p, at) > 0.5), key=lambda p: math.dist(p, at))[:160]
-                    first = [p for p, v in zip(near, can(near)) if v and not bare(p)]
+                    rest_ = sorted((p for i in plan._box(*at, 4, 4) if plan.free[i] and plan.room[i] == plan.room_at(*at) and not (i % plan.w) % 2 and not (i // plan.w) % 2
+                                    for p in [plan.xz(i)] if math.dist(p, at) > 0.5), key=lambda p: math.dist(p, at))[:240]  # 隔一格取一个
+                    codes = can(near)
+                    first = [p for p, v in zip(near, codes) if v and (gate or v != 2) and not bare(p)]  # 不是门边的“绕着墙角扔”（2）常碰墙弹回来
                     ok = can(rest_)
-                    later = [rest_[i] for w in ((1, 3), (2,)) for i, v in enumerate(ok) if v in w and not bare(rest_[i])]  # 绕着墙角扔（2）容易碰墙弹回来，排后面
+                    later = [q for w in (1, 3, 2) for q, v in zip(near + rest_, codes + ok) if v == w and not bare(q)]
                     good = next((p for p in first + later[:20] if sturdy(p)), next(iter(first + later), None))
                     if good is None:
                         refuse(f"{verb}: no covered place near ({at[0]:.1f},{at[1]:.1f}) can reach ({to[0]:.1f},{to[1]:.1f})")
@@ -1027,8 +1030,13 @@ def _price(stars, honors):
     return f" (locked: {stars} stars)" if stars else f" (locked: {honors} battle honors)" if honors else ""
 
 
-def shelf(g, who, slot=None):
-    """部署时这个人某一格能换什么；不写格子就列全部。带价的要先 unlock。"""
+def shelf(g, who=None, slot=None):
+    """部署时这个人某一格能换什么；不写格子就列全部，不写人就场上每个兵种列一份。带价的要先 unlock。"""
+    if who is None:
+        b = g.ask("barracks")
+        placed = [b["people"][p["who"]] for p in b["places"] if p["who"] >= 0]
+        kinds = {p["class"]: p["name"] for p in reversed(placed)}
+        return "\n".join(f"== {kind} (as {name}; others of this class get the same list)\n{shelf(g, name)}" for kind, name in kinds.items())
     out, have = [], ""
     for name, i in SLOTS.items():
         if slot in (None, name):
@@ -1036,7 +1044,12 @@ def shelf(g, who, slot=None):
             have = f"to spend: {r['stars']} stars, squad battle honors {r['honors']}"
             if r["items"]:
                 out.append(f"{name}: " + ", ".join(n + _price(s, h) for n, s, h in r["items"] if n))
-    return "\n".join(out + [have])
+    return "\n".join(out + [have, "info('name') shows what an item does"])
+
+
+def info(name):
+    """装备、学说节点、队员升级在游戏界面里的说明和数值。"""
+    return gearinfo.describe(name)
 
 
 def _redeploy(g, who=None):
@@ -1067,18 +1080,18 @@ def upgrade(g, who, name=None):
 
 
 def doctrine(g, name=None):
-    """出场小队的学说，一级花一点；不写名字就只看。"""
+    """出场小队的学说，一级花一点；不写名字就只看。name="reset" 是界面上的重置按钮：退回全部点数。"""
     if name:
         g.ask("doctrine", name)
         _redeploy(g)
     r = g.ask("doctrine")
-    items = [(n + (f" {has}/{top}" if top > 1 else ""), has, why) for n, has, top, why in r["items"]]
-    out = [f"squad level {r['level']}, {r['points']} doctrine points to spend"]
-    for label, names in (("taken", [n for n, has, why in items if has]), ("can take", [n for n, has, why in items if not why]),
-                         ("locked", [f"{n} ({why})" for n, has, why in items if why and not has and why != "no points left"]),
-                         ("later, no points now", [n for n, has, why in items if why == "no points left" and not has])):
-        if names:
-            out.append(f"{label}: " + ", ".join(names))
+    items = [(n, n + (f" {has}/{top}" if top > 1 else ""), has, why) for n, has, top, why in r["items"]]
+    out = [f"squad level {r['level']}, {r['points']} doctrine points to spend; doctrine('reset') gives all points back"]
+    for label, picked in (("taken", lambda has, why: has), ("can take", lambda has, why: not why), ("later, no points now", lambda has, why: why == "no points left" and not has),
+                          ("locked", lambda has, why: why and not has and why != "no points left")):
+        lines = [f"  {shown}" + (f" [{why}]" if label == "locked" else "") + f": {gearinfo.blurb(n)}" for n, shown, has, why in items if picked(has, why)]
+        if lines:
+            out += [label + ":", *lines]
     return "\n".join(out)
 
 
@@ -1086,7 +1099,8 @@ CLI = """squad.py missions    single missions in order: number, stars, which pac
 squad.py skip-tutorials    record the tutorial missions as won (3 stars) in the save copy
 squad.py enter 1 [Support Assault ...]    enter mission 1 and deploy, stops at 0 s
 squad.py prep 1    stop at deployment: lineup, then pick NAME[@spot] ..., shelf NAME [slot], equip NAME slot ITEM, deploy
-squad.py unlock NAME slot ITEM | upgrade NAME [UPGRADE] | doctrine [NODE]    at deployment: spend stars, battle honors, doctrine points
+squad.py unlock NAME slot ITEM | upgrade NAME [UPGRADE] | doctrine [NODE | reset]    at deployment: spend stars, battle honors, doctrine points
+squad.py info ITEM    what an item, doctrine node or upgrade does
 squad.py map | report | log [DEBUG|INFO|WARN|ERROR] | gear | spot door3 | cover room2 from door3
 squad.py say "1: to door3 left, kick" ["2: ..."] | code A | pause | resume | restart
 squad.py camera auto | off | 2"""
@@ -1106,6 +1120,8 @@ def main(a):
         equip(Game("lead"), rest[0], rest[1], " ".join(rest[2:]))
     elif what == "unlock":
         equip(Game("lead"), rest[0], rest[1], " ".join(rest[2:]), "unlock")
+    elif what == "info":
+        print(info(" ".join(rest)))
     elif what == "upgrade":
         print(upgrade(Game("lead"), *rest))
     elif what == "doctrine":

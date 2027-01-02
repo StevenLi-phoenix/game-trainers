@@ -121,7 +121,7 @@ static struct {
     void **client, **server, **common, **gui, **potential;
     void **tHuman, **tDoor, **tWindow, **tAction, **tZone, **tWall, **tDrapes, **tBomb, **tShot, **tTarget, **tSwitch, **tMount, **tCharge, **tSniper;
     void* squads;
-    Stars stars; Buy buy; RankOf rank; ListAdd listadd; void** library;
+    Stars stars; Buy buy; RankOf rank; ListAdd listadd; void** library; u8* campaigns;
 } G;
 
 static struct {
@@ -140,7 +140,7 @@ static struct {
     int snTarget, snHit, snCover, snAim, snReload, snData, snFrom;
     int bundles, bundleType, bundleUnlock, bundleMaps, bundleHidden, mapHash;
     int unlockCost, honors, squadUnit, learned, owned, stats, upgraded, classUpgrades, classLimit, units, unitName, unitTree, unitPoints, unitSize,
-        nodeName, nodeLevels, nodeRank, nodeParentCount, nodeParents, nodeSize;
+        nodeName, nodeLevels, nodeRank, nodeParentCount, nodeParents, nodeSize, campaignSquad, campaignType, campaignDay;
 } F;
 
 static void load_game() {
@@ -206,6 +206,7 @@ static void load_game() {
     G.rank = fn<RankOf>("ObjectLibrary::GetUnitRank");
     G.listadd = fn<ListAdd>("List<StaticString<48> >::Add");
     G.library = fn<void**>("g_pObjectLibrary");
+    G.campaigns = fn<u8*>("g_campaignProgress");
     G.tWall = fn<void**>("Wall_Client::Type");
     G.tDrapes = fn<void**>("Drapes_Client::Type");
     G.tBomb = fn<void**>("Timebomb_Client::Type");
@@ -270,6 +271,7 @@ static void load_game() {
     O(units, "ObjectLibrary.m_units"); O(unitName, "ArmyOrg::Unit.name"); O(unitTree, "ArmyOrg::Unit.doctrine"); O(unitPoints, "ArmyOrg::Unit.doctrinePointsPerSquadLevel"); O(unitSize, "sizeof.ArmyOrg::Unit");
     O(nodeName, "ArmyOrg::DoctrineNodeRef.name"); O(nodeLevels, "ArmyOrg::DoctrineNodeRef.numLevels"); O(nodeRank, "ArmyOrg::DoctrineNodeRef.minSquadLevel");
     O(nodeParentCount, "ArmyOrg::DoctrineNodeRef.numParents"); O(nodeParents, "ArmyOrg::DoctrineNodeRef.parents"); O(nodeSize, "sizeof.ArmyOrg::DoctrineNodeRef");
+    O(campaignSquad, "CampaignProgress.squadId"); O(campaignType, "CampaignProgress.type"); O(campaignDay, "CampaignProgress.day");
     O(pfW, "Pathfinder.m_width"); O(pfH, "Pathfinder.m_height"); O(pfCells, "Pathfinder.m_cellFlags");
     if (num("sizeof.sActionWP") != sizeof(Act) || num("sActionWP.slot") != offsetof(Act, slot) || num("sActionWP.wpIndex") != offsetof(Act, index)) cfg_bad = true;
 }
@@ -891,6 +893,16 @@ static string doctrine(const char* want, string& out) {
     }
     if (!unit || !at<u8*>(unit, F.unitTree)) return "this squad has no doctrine";
     u8 *taken = squad + F.learned, *tree = at<u8*>(unit, F.unitTree), *nodes = at<u8*>(tree, 8);
+    if (want && !strcmp(want, "reset")) {  // 界面上的重置按钮；正在打的战役过了第一天就锁住
+        for (int i = 0; i < at<int>(G.campaigns, 0x10); i++) {
+            u8* c = at<u8**>(G.campaigns, 8)[i];
+            if (at<unsigned>(c, F.campaignSquad) == at<unsigned>(squad, 0) && at<int>(c, F.campaignType) == 1 && at<int>(c, F.campaignDay) > 1)
+                return "locked: this squad is in a campaign past its first day";
+        }
+        at<int>(taken, 0x10) = 0;
+        G.save();
+        return "";
+    }
     int count = at<int>(tree, 0x10);
     int rank = *G.rank(*G.library, squad + F.squadUnit, at<int>(squad, F.stats + 8));
     int left = rank * at<int>(unit, F.unitPoints) - at<int>(taken, 0x10);
