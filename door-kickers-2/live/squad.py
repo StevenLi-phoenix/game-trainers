@@ -299,10 +299,22 @@ class Plan:
         deep *= opening["side"]
         return 0 <= deep < 6 and off < 0.55 + 0.3 * deep  # 门洞里看出来是个越远越宽的扇面
 
-    def table(self):
+    def ways_in(self, people):
+        """人不开任何门就能走到跟前的门窗，由近到远：这些都是进去的选择。"""
+        out = []
+        for name, group in (("door", self.doors), ("window", self.windows)):
+            for d in group.values():
+                near = [math.dist((m["x"], m["z"]), (d["x"], d["z"])) for m in people if self.room_at(m["x"], m["z"]) in d["rooms"]]
+                if near and (name == "door" or d["pass"]):
+                    out.append((min(near), f"{name} ({d['x']:.1f},{d['z']:.1f})" + (" LOCKED" if "locked" in d.get("what", "") else "")))
+        return [text for _, text in sorted(out)]
+
+    def table(self, people=()):
         """门、窗、矮墙都在哪。"""
         way = lambda d, s: ("E" if s * d["nx"] > 0 else "W") if d["nx"] else ("S" if s * d["nz"] > 0 else "N")
         out = [f"MISSION: {self.title}"] + [f"GOAL: {self.goal}"] * bool(self.goal)
+        if ways := self.ways_in(people):
+            out.append("WAYS IN you can walk up to from where you stand without opening anything: " + ", ".join(ways))
         out += [f"door ({d['x']:.1f},{d['z']:.1f})" + (" LOCKED" if "locked" in d["what"] else "") + through(d["flags"]) for d in self.doors.values()]
         out += [f"window ({d['x']:.1f},{d['z']:.1f})" + ("" if len(d["pass"]) == 2 else " cannot be climbed" if not d["pass"] else f" climbs only from the {way(d, next(iter(d['pass'])))} side") for d in self.windows.values()]
         out += [f"fence ({a:.1f},{b:.1f})-({c:.1f},{d:.1f}) {high:.1f}m high" + (" throw over it" if high < 3 else "") + through(flags) for a, b, c, d, flags, high in self.fences if min(c - a, d - b) < 1]

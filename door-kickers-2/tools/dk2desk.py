@@ -357,7 +357,7 @@ def _do(cmd, rest):
         _forget()
         _plan.clear(), _broken.clear(), _text.clear()
         squad.begin(_game())
-        return "deployed, time is stopped at 0 s\n" + _squad().report()
+        return "deployed, time is stopped at 0 s\n" + _squad().report() + "\n" + _do("layout", [])
     if cmd == "pause":
         return "error: there is no pause. Plan everything while time is stopped at 0 s; after resume() the game runs"
     if cmd == "resume":
@@ -391,7 +391,7 @@ def _do(cmd, rest):
         return _say(rest)
     q = _squad()
     if cmd == "layout":
-        return q.plan.table()
+        return q.plan.table([m for m in q.game.state().get("me", []) if m["hp"] > 0])
     if cmd == "report":
         s = q.game.state()
         verdict = _after(q, s) if "end" in s else ""
