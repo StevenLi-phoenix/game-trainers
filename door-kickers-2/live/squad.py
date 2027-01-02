@@ -38,9 +38,12 @@ THROW, SHOOT
   fire | volley     silent troopers: those on target fire now | everyone on this line fires together once all are on target (alone on the line)
 LOOK
   look TARGET | NE     turn the gun there once
-  face TARGET     keep aiming at that point while moving; strafe TARGET | NE     keep that direction; unlock
+  face TARGET     keep aiming at that exact point while moving. Put it where the enemy will show up, at his distance, not just in his direction:
+      on a point too close the gun swings off as he walks, and he has to turn before he can fire
+  strafe TARGET | NE     keep that direction; unlock
 STATE
   run walk crouch stand silent loud sync unsync cautious bold
+      run = sprint, he does not fire until he walks again: never run past enemies, they stay behind him and shoot him in the back
       silent = hold fire until fire/volley/code; sync = keep pace with the others; cautious = stop when an enemy shows up
   disguise     undercover troopers hide their guns
 PEOPLE, OBJECTIVES  (no id = the nearest)
@@ -252,7 +255,7 @@ class Plan:
 class Squad:
     def __init__(self, name="lead", mine=None):
         """mine 是归我管的队员号（1 起）；不写就是全部，也不独占。"""
-        self.game, self.mine = Game(name), mine
+        self.game, self.mine, self.hints = Game(name), mine, {}
         self.load()
         if mine:
             self.game.claim(*(self.people[n] for n in mine))
@@ -310,6 +313,7 @@ class Squad:
                     continue
             taken = []  # 一行几个人去同一处：各站各的，不叠在一起
             for n in who:
+                self.hints.pop(n, None)
                 try:
                     i = self.people[n]
                     if not m[1] and steps and all(t.lower() in MODE or re.match(r"(?i)(look|strafe|face|drop)\b", t) for t in steps):
@@ -321,6 +325,10 @@ class Squad:
                     out[n] = f"no trooper {e.args[0]}"
                 except (Refused, ValueError) as e:
                     out[n] = str(e) + (self._why(state[i], orders, m[1]) if str(e) == "cannot walk there" else "")
+        for n, hint in self.hints.items():  # 玩家看瞄准线就知道，这里得说出来
+            if n in out:
+                out[n] = hint if out[n] == "ok" else f"{out[n]}; {hint}"
+        self.hints.clear()
         return out
 
     def _why(self, me, orders, add):
@@ -504,6 +512,8 @@ class Squad:
                 else:
                     raise ValueError(f"{step}: at what? door3, window2, room2, x z or an enemy id")
                 out.append(mark + AIM[verb] + " %.2f %.2f" % tuple(to) + {"grenade": " 15", "rocket": " 16"}.get(verb, ""))
+                if verb == "face" and (pane or len(xz) == 2) and step is each[-1] and not self._sees(at, [to])[0]:
+                    self.hints[n] = f"he cannot see ({to[0]:.1f},{to[1]:.1f}) from ({at[0]:.1f},{at[1]:.1f}), something is in the way"
             elif verb == "wait":
                 code = rest[0] if rest else ""
                 out.append("wait " + (code if code == "clear" else code.upper()))
@@ -538,7 +548,7 @@ class Squad:
             elif verb == "extract":
                 if not plan.rescue:
                     raise ValueError("this mission has no extraction zone")
-                at = tuple(min(plan.rescue, key=lambda p: math.dist(p, at)))
+                at = self._apart(tuple(min(plan.rescue, key=lambda p: math.dist(p, at))), taken)
                 out.append("go %.2f %.2f" % at)
             else:
                 raise ValueError(f'unknown step "{step}"; see STEPS (squad.py help)')
@@ -732,6 +742,8 @@ class Squad:
                             + (", DOWN" if down else f", -{run['lost']:.0f} hp, {run['hp']:.0f} left" if hurt else ", no hp lost")))
                 continue
             run = None
+            if e.get("act") == 0:  # 还没生效就被换掉的空动作
+                continue
             if k == "see":
                 out.append((t, "DEBUG", f"spotted {name(e['who'], e['kind'])} in {where(e['x'], e['z'])} ({e['x']}, {e['z']})"))
             elif k == "end":

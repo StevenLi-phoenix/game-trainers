@@ -28,9 +28,12 @@ THROW, SHOOT
   fire | volley     silent troopers: those on target fire now | everyone on this line fires together once all are on target (alone on the line)
 LOOK
   look TARGET | NE     turn the gun there once
-  face TARGET     keep aiming at that point while moving; strafe TARGET | NE     keep that direction; unlock
+  face TARGET     keep aiming at that exact point while moving. Put it where the enemy will show up, at his distance, not just in his direction:
+      on a point too close the gun swings off as he walks, and he has to turn before he can fire
+  strafe TARGET | NE     keep that direction; unlock
 STATE
   run walk crouch stand silent loud sync unsync cautious bold
+      run = sprint, he does not fire until he walks again: never run past enemies, they stay behind him and shoot him in the back
       silent = hold fire until fire/volley/code; sync = keep pace with the others; cautious = stop when an enemy shows up
   disguise     undercover troopers hide their guns
 PEOPLE, OBJECTIVES  (no id = the nearest)
@@ -57,6 +60,7 @@ Other lines: "hostage 231: stay | leave"    "sniper: fire | aim 212 | watch x z\
 - 盯着的时候再下换弹、蹲下、投掷、跑动，瞄准就结束，要重新下。`5: reload, face door3` 是先换弹再瞄。
 - `all: silent`、`loud`、`cautious`、`bold` 对应游戏的全队快捷键，不打断任何人的瞄准。
 - 路线上的动作按写的顺序做。
+- 从站的位置看不见指定的点时，回执会说明。
 
 ## 战报
 
