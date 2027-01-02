@@ -8,6 +8,7 @@
 一行一个人，步骤用逗号隔开，写完立刻执行；行首加 + 是接在现有路线后面，不加是马上换成新命令。步骤见 STEPS。
 命令、回话、战报都是英文。几个控制者各开一个 Squad，各管各的人。只做玩家在游戏里做得到的事：不替人掐时机自动开火、自动引爆、自动喊口令。
 """
+import json
 import math
 import re
 import time
@@ -350,7 +351,8 @@ class Squad:
     # ---- 说 ----
     def say(self, text):
         """一行一个人。返回 {队员号: 结果}；一个人的命令写错不影响别人。"""
-        out, state = {}, {m["id"]: m for m in self.game.state()["me"]}
+        now_ = self.game.state()
+        out, state = {}, {m["id"]: m for m in now_["me"]}
         self.failed = {}  # 队员号 → 哪一步没成
         for line in filter(None, (t.strip() for t in text.splitlines())):
             if m := re.match(r"(?i)(sniper|hostage\s*(\d+))\s*:\s*(.+)", line):
@@ -386,6 +388,9 @@ class Squad:
                 self.hints.pop(n, None)
                 try:
                     i = self.people[n]
+                    if not m[1] and now_["t"] > 0 and (state[i]["doing"] in (27, 28) or any(a[1] == i and a[2] in (13, 14) for a in now_["acts"])):
+                        out[n] = self.failed[n] = "not sent, nothing changed: he still has a window to get through. This line would replace the climb (he stops on the sill or walks round the house); send it once he is through"
+                        continue
                     if not m[1] and steps and all(t.lower() in MODE or re.match(r"(?i)(look|strafe|face|drop)\b", t) for t in steps):
                         orders = self._steps(n, state[i], steps, False, now=True)
                         out[n] = self.game.now(i, orders) or "ok"
@@ -750,6 +755,7 @@ class Squad:
                     want = pts[0]
                     goal = self._standable(want)
                     rough = [tuple(p) for p in self.game.ask("route", *line[-1], *goal)["route"]] if math.dist(line[-1], goal) > 1 else []
+                    walked = [line[-1], *rough]
                     if rough and math.dist(rough[-1], goal) >= 1:  # 走不到：下一段要从他真能到的地方画起，不然穿墙画不出来、后面全卡住
                         goal = rough[-1]
                     if math.dist(want, goal) > 0.5:
@@ -757,6 +763,10 @@ class Squad:
                     pts, o = [goal], "go %.2f %.2f" % goal
                     if rough and (drawn := chart.hug(self.plan, line[-1], goal, rough)):
                         pts, o = drawn, "line " + " ".join("%.2f %.2f" % tuple(p) for p in drawn)
+                        walked = [line[-1], *drawn]
+                    for d in self.plan.doors.values():
+                        if "locked" in d.get("what", "") and crosses(d, walked):
+                            self.hints[n] = "; ".join(filter(None, (self.hints.get(n), f"the way to ({goal[0]:.1f},{goal[1]:.1f}) goes through the LOCKED door ({d['x']:.1f},{d['z']:.1f}), he has to force it; for another way write the points yourself")))
                 line += pts
             out.append(o)
         self.line = line
@@ -1078,14 +1088,60 @@ def skip_tutorials(g):
     return [Path(m["file"]).stem for m in new]
 
 
+def crosses(door, path):
+    """这条折线穿不穿过这扇门。"""
+    x, z, nx, nz = door["x"], door["z"], door["nx"], door["nz"]
+    for p, q in zip(path, path[1:]):
+        a, b = ((v[0] - x) * nx + (v[1] - z) * nz for v in (p, q))
+        if a * b < 0 or (a == 0) != (b == 0):
+            k = a / (a - b)
+            at = p[0] + k * (q[0] - p[0]), p[1] + k * (q[1] - p[1])
+            if abs((at[0] - x) * -nz + (at[1] - z) * nx) < 0.6:
+                return True
+    return False
+
+
 def begin(g):
     """部署完，停在 0 秒。全队默认停步射击（看见敌人先站住打完再走），和玩家按快捷键一样。"""
+    kit = _roster(g)
     g.ask("deploy")
     time.sleep(1)
     for m in g.state()["me"]:  # 游戏会把这关上次的计划自动画回来，先清掉
         g.order(m["id"], "")
     g.ask("roe", "wait", 1)
+    kit["gear"] = sorted([k["name"] for k in g.kit(m["id"]) if k["name"]] for m in g.state()["me"])
+    _loadout_file().write_text(json.dumps(kit), "utf-8")
     return g
+
+
+def _roster(g):
+    """部署界面上这次带的人、各自的升级、小队点过的学说。"""
+    b = g.ask("barracks")
+    people = []
+    for j in (p["who"] for p in b["places"] if p["who"] >= 0):
+        try:
+            up = sorted(n for n, owned in g.ask("upgrade", j)["items"] if owned)
+        except Refused:
+            up = []
+        people.append([b["people"][j]["name"], up])
+    try:
+        taken = sorted([n, has] for n, has, _, _ in g.ask("doctrine")["items"] if has)
+    except Refused:
+        taken = []
+    return {"people": sorted(people), "doctrine": taken}
+
+
+def _loadout_file():
+    from game import WORK
+    return WORK / "loadout.json"
+
+
+def loadout():
+    """最近一次部署带的人马装备；没记下就是 None。"""
+    try:
+        return json.loads(_loadout_file().read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 def pick(g, team):

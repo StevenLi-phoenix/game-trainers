@@ -10,6 +10,7 @@ import re
 import time
 
 RUNS = 2  # 同一套方案最多跑几次
+LOSSES = 5  # 同一关用同一套人、装备、学说连输几局就不放行
 STATE_WORDS = set("run walk crouch stand silent loud sync unsync cautious bold reload primary secondary look unlock".split())
 
 
@@ -34,6 +35,39 @@ def changed(old, new):
     return sum(max(i2 - i1, j2 - j1) for n in {*old, *new} for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old.get(n, []), new.get(n, []), autojunk=False).get_opcodes() if tag != "equal")
 
 
+def when(run):
+    """什么时候放行的；老记录只有月日时间。"""
+    return run.get("ts") or time.mktime(time.strptime(f"{time.localtime().tm_year}-{run['at']}", "%Y-%m-%d %H:%M:%S"))
+
+
+def streak(data, mission, kit):
+    """这一关用这套人马连着没赢的局：赢过一次、或后来放行过别的关，就从头数。没记人马的老记录算同一套。"""
+    other = max((when(r) for m, runs in data.items() if m != mission for r in runs), default=0)
+    out = []
+    for run in reversed(data.get(mission, [])):
+        if run["result"] == "won" or when(run) <= other:
+            break
+        if kit is None or run.get("kit", kit) == kit:
+            out.append(run)
+    return out
+
+
+def stuck(mission, runs, kit):
+    """连输太多时的拒绝理由：输了几局、哪些东西从没变过。"""
+    verbs = [{s.split()[0] for done in r["plan"].values() for s in done} for r in runs]
+    words = [set(r["words"]) for r in runs if "words" in r]
+    every = sorted(set.intersection(*verbs) | (set.intersection(*words) if words else set()))
+    same = []
+    if kit:
+        same.append("troopers " + ", ".join(name for name, _ in kit["people"]))
+        same.append("their gear")
+        same.append("doctrine (" + (", ".join(name for name, _ in kit["doctrine"]) or "nothing taken") + ")")
+    if every:
+        same.append("and every one of these runs used: " + ", ".join(every))
+    return (f"error: the clock does not start. {len(runs)} runs in a row lost on {mission} with the same troopers, gear and doctrine. Never changed: {'; '.join(same)}. "
+            "Prepare this mission again and really change who goes, their gear (pick, shelf, equip, unlock, upgrade) or the doctrine, or play another mission first.")
+
+
 class Book:
     def __init__(self, path):
         self.path = path
@@ -48,8 +82,10 @@ class Book:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
 
-    def check(self, mission, plan):
+    def check(self, mission, plan, kit=None):
         """能不能放行；不能就返回理由。"""
+        if len(lost := streak(self.load(), mission, kit)) >= LOSSES:
+            return stuck(mission, lost, kit)
         need = max(3, math.ceil(0.1 * sum(map(len, plan.values()))))
         same = [(k, run) for k, run in enumerate(self.load().get(mission, []), 1) if changed(run["plan"], plan) < need]
         if len(same) < RUNS:
@@ -59,9 +95,12 @@ class Book:
         return (f"error: the clock does not start. This plan has already run {len(same)} times: {past}. At least {need} steps must differ now. "
                 "One more try covers bad luck; after that it is the plan: find out where it fails (the battle reports, coverage()) and change what caused it.")
 
-    def start(self, mission, plan, hp):
+    def start(self, mission, plan, hp, kit=None, words=()):
         data = self.load()
-        data.setdefault(mission, []).append({"plan": plan, "hp": hp, "result": "running", "hit": [], "at": time.strftime("%m-%d %H:%M:%S")})
+        run = {"plan": plan, "words": sorted(words), "hp": hp, "result": "running", "hit": [], "at": time.strftime("%m-%d %H:%M:%S"), "ts": time.time()}
+        if kit:
+            run["kit"] = kit
+        data.setdefault(mission, []).append(run)
         self._save(data)
 
     def finish(self, mission, won, hp, note=""):

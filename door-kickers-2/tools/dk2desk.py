@@ -18,6 +18,7 @@ import attempts  # noqa: E402
 import client  # noqa: E402
 import config  # noqa: E402
 import squad  # noqa: E402
+importlib.reload(attempts)  # 常驻会话里只重载本文件，记录规则跟着一起换
 
 NO_MOUSE = ("click", "rat", "dclick", "drag", "rdrag", "hover", "key", "hold", "wheel", "mouse")
 COMMANDS = ("missions", "enter", "prep", "pick", "shelf", "equip", "unlock", "upgrade", "doctrine", "info", "deploy", "layout", "report", "log", "gear", "spot", "cover", "chart", "coverage",
@@ -34,6 +35,7 @@ GOES = re.compile(r"(to|enter|path|vault|climb|flash|frag|stinger|smoke|molotov|
 _stood = globals().get("_stood", {})
 _shot = globals().get("_shot")
 _text = globals().get("_text") or {}  # 队员号 → 这一局写下的步骤，比对是不是换汤不换药
+_words = globals().get("_words") or {}  # 队员号 → 这一局用过哪些指令词（含 bold 这类状态），连输时说得出什么从没变过
 book = attempts.Book(config.HOME / "door-kickers-2" / "attempts.json")
 _told = globals().get("_told")  # 已经发过战报的那一局
 _heard = globals().get("_heard")  # watch() 已经告诉过模型的：两次 watch 之间发生的事留到下一次报
@@ -99,7 +101,7 @@ def _enter(rest, go):
         except (client.Refused, OSError, KeyError):
             pass
     _forget()
-    _plan.clear(), _broken.clear(), _text.clear()
+    _plan.clear(), _broken.clear(), _text.clear(), _words.clear()
     g = squad.enter("llm-enter", int(rest[0]), rest[1:], go=go)
     g.close()
     if not go:
@@ -129,6 +131,7 @@ def _count(text, q, s, done):
         steps = [t.split()[0].lower() for t in whole]
         count = sum(max(1, len(re.findall(r"-?\d+(?:\.\d+)?", re.split(r"\bfacing\b", t)[0])) // 2) if t.lower().startswith("path") else t.split()[0].lower() not in STANCE for t in whole)  # 自己画的线，一个点算一步
         for n in who:
+            _words[n] = (_words.get(n, set()) if m[1] or not attempts.steps(whole) else set()) | set(steps)
             bad = n in q.failed  # 写错的命令整条作废，人原地不动
             real = 0 if bad else count
             if bad or "stop" in steps:
@@ -297,9 +300,10 @@ def _go(q, s):
         return why_not
     if s["t"] == 0:
         plan = {str(n): list(v) for n, v in _text.items()}
-        if why_not := book.check(q.plan.title, plan):
+        kit = squad.loadout()
+        if why_not := book.check(q.plan.title, plan, kit):
             return why_not
-        book.start(q.plan.title, plan, _hp(q, s))
+        book.start(q.plan.title, plan, _hp(q, s), kit, set().union(*_words.values()))
         global _heard
         _heard = _mark(s)
     q.game.resume()
@@ -363,7 +367,7 @@ def _do(cmd, rest):
         return squad.doctrine(_game(), " ".join(rest) or None)
     if cmd == "deploy":
         _forget()
-        _plan.clear(), _broken.clear(), _text.clear()
+        _plan.clear(), _broken.clear(), _text.clear(), _words.clear()
         squad.begin(_game())
         return "deployed, time is stopped at 0 s\n" + _squad().report() + "\n" + _do("layout", [])
     if cmd == "pause":
@@ -387,7 +391,7 @@ def _do(cmd, rest):
         _game().ask("restart")
         _forget()
         time.sleep(1.5)
-        _plan.clear(), _broken.clear(), _text.clear()
+        _plan.clear(), _broken.clear(), _text.clear(), _words.clear()
         squad.begin(_game())  # 重开后停在部署界面，不部署时钟不会走
         return (sent + "\n" if sent else "") + "restarted, time is stopped at 0 s, no orders are left\n" + _squad().report()
     if cmd == "code":
