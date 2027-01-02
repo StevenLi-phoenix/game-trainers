@@ -1,0 +1,12 @@
+{
+  "id": "farmer",
+  "name": "编程农场",
+  "exe": "TheFarmerWasReplaced.exe",
+  "appid": 2060160,
+  "say_port": 47913,
+  "cursor": false,
+  "driver": "tools/driver.py",
+  "saves": [
+    "%USERPROFILE%\\AppData\\LocalLow\\TheFarmerWasReplaced\\TheFarmerWasReplaced\\Saves\\DeepSeek"
+  ]
+}

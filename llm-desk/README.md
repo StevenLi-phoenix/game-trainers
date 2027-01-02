@@ -9,6 +9,7 @@
 | [苏丹的游戏](../sultans-game/) | `sultan` |
 | [暗黑地牢](../darkest-dungeon/) | `darkest` |
 | [梦幻魔法公主](../magical-princess/) | `princess`，用自己的启动脚本 |
+| [编程农场](../the-farmer-was-replaced/) | `farmer`，用自己的启动脚本 |
 | [犹格索托斯的庭院](../yog-sothoths-yard/) | 自带启动脚本 |
 
 - 游戏窗口不用在前台，不占用你的鼠标和键盘。
