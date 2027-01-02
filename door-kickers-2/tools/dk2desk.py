@@ -214,8 +214,15 @@ def _mine(m):
     return m["hp"] > 0 and bool(m.get("free", 1))
 
 
+def _looping(m, s):
+    """只是在摆弄一个永远做不完的东西：算闲着，不挡下一套计划。"""
+    forever = {t[0] for t in s.get("things", []) if squad.loops(t)}
+    acts = [a for a in s["acts"] if a[1] == m["id"] and a[2] not in (4, 5, 6)]
+    return m["left"] <= 1 and bool(acts) and all(a[2] == 39 and a[3] in forever for a in acts)
+
+
 def _busy(s):
-    return {m["id"] for m in s["me"] if _mine(m) and (m["left"] > 1 or any(a[1] == m["id"] and a[2] not in (4, 5, 6) for a in s["acts"]))}
+    return {m["id"] for m in s["me"] if _mine(m) and not _looping(m, s) and (m["left"] > 1 or any(a[1] == m["id"] and a[2] not in (4, 5, 6) for a in s["acts"]))}
 
 
 def _ready(s):
@@ -299,8 +306,8 @@ def _mark(s, ready=()):
 
 def _done(s):
     """排过的指令是不是全做完了：活着的人没有排队的动作、不在走、手上没活。站姿、口令之类的状态不算。"""
-    return not any(a[1] == m["id"] and a[2] not in (4, 5, 6) for m in s["me"] if _mine(m) for a in s["acts"]) \
-        and not any(_mine(m) and (m["left"] > 1 or m["doing"] in squad.DOING) for m in s["me"])
+    return not any(a[1] == m["id"] and a[2] not in (4, 5, 6) for m in s["me"] if _mine(m) and not _looping(m, s) for a in s["acts"]) \
+        and not any(_mine(m) and not _looping(m, s) and (m["left"] > 1 or m["doing"] in squad.DOING) for m in s["me"])
 
 
 def _thin(text, q, s):

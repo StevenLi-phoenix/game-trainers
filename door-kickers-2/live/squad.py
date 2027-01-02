@@ -735,6 +735,8 @@ class Squad:
                     raise ValueError(f"no {THINGS[kind]}" + (f" {int(xz[0])}" if xz else "") + " in sight")
                 at = plan.near(t[2], t[3], reach=2) or (t[2], t[3])
                 out += ["go %.2f %.2f" % at, f"{mark}act {act} {t[0]}"]
+                if loops(t):
+                    self.hints[n] = f"switch {t[0]} is a looping prop: he keeps at it and never finishes; give him another order to stop"
             elif verb in PERSON:
                 state = state or self.game.state()
                 who = self._seen(xz[0]) if xz else min((p for p in state["seen"] if not p["down"] and WHO[PERSON[verb]](p)), key=lambda p: math.dist(at, (p["x"], p["z"])), default=None)
@@ -942,7 +944,7 @@ class Squad:
             if not p["down"]:
                 out.append(f"{KINDS.get(p['kind'], 'person')} {p['id']} ({p['x']:.1f},{p['z']:.1f})" + (" HVT" if p["vip"] else "") + (" surrendered" if p["gaveup"] else "") + (" untied" if p["free"] and p["kind"] == 2 else " in custody" if p["free"] else "") + (f" follows #{ids.get(p['follow'], p['follow'])}" if p["follow"] else ""))
         for t in s["things"]:
-            out.append(f"{THINGS[t[1]]} {t[0]} ({t[2]:.1f},{t[3]:.1f})" + (f" {t[4]}s left, defusing takes {t[6] / 1000:.0f}s" if t[1] == 1 else " OBJECTIVE" if t[1] == 2 and t[4] else ""))
+            out.append(f"{THINGS[t[1]]} {t[0]} ({t[2]:.1f},{t[3]:.1f})" + (f" {t[4]}s left, defusing takes {t[6] / 1000:.0f}s" if t[1] == 1 else " OBJECTIVE" if t[1] == 2 and t[4] else "") + (" looping prop (using it never finishes)" if loops(t) else ""))
         for t in s["snipers"]:
             out.append("sniper " + (f"on {t['target']}" if t["target"] else "no target") + (", behind cover" if t["cover"] else "") + (f", can fire in {t['wait'] / 1000:.1f}s" if t["wait"] and t["target"] else ", can fire" if t["hit"] else ""))
         if "end" in s:
@@ -1099,6 +1101,11 @@ def skip_tutorials(g):
         f.write_bytes(ET.tostring(root, encoding="utf-8"))
         g.ask("records")
     return [Path(m["file"]).stem for m in new]
+
+
+def loops(thing):
+    """游戏里 onlyStopOnCancel 的摆设：用上了就一直做，不会完。"""
+    return thing[1] == 3 and "Looping" in str(thing[5])
 
 
 def crosses(door, path):
