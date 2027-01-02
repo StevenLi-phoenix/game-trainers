@@ -138,6 +138,8 @@ def _say(rest):
         else:
             lines += w.splitlines()
     q = _squad()
+    if q.game.state()["t"] > 0:  # 放行以后只能看和喊代号，整套路线要在 0 秒时排完
+        return "error: orders are only accepted before the clock starts. Queue the whole plan at 0 s (use +, on A/B codes); now only code(), watch(), restart()"
     return "\n".join(f"{n}: {r}" for n, r in q.say("\n".join(lines)).items()) or "nothing to do"
 
 
@@ -173,6 +175,7 @@ def _do(cmd, rest):
         _game().ask("restart")
         _forget()
         time.sleep(1.5)
+        squad.begin(_game())  # 重开后停在部署界面，不部署时钟不会走
         return "restarted, time is stopped at 0 s, no orders are left\n" + _squad().report()
     if cmd == "code":
         _game().code(rest[0].upper())
